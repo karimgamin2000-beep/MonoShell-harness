@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -144,8 +145,14 @@ def post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeou
     """Send a JSON POST request using Python stdlib and return parsed JSON."""
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    host = urllib.parse.urlparse(url).hostname or ""
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if host in {"127.0.0.1", "localhost", "::1"}
+        else urllib.request.build_opener()
+    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw)
     except urllib.error.HTTPError as exc:
