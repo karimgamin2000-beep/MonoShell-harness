@@ -1,0 +1,132 @@
+"""Tests for persistent SessionManager, turn-level rewind, and HTML export."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from monoshell_harness.export import export_session_html, render_session_html
+from monoshell_harness.providers.base import Message, ToolCall
+from monoshell_harness.session import (
+    SessionManager,
+    TurnSnapshot,
+    list_sessions,
+    load_session,
+    sanitize_session_id,
+    save_session,
+)
+
+
+def test_session_persistence_latest_pointer_and_listing(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    s1 = mgr.create_session(session_id="alpha", provider="openai", model="gpt-4.1")
+    s1.messages.append(Message(role="user", content="hello alpha"))
+    save_session(tmp_path, s1)
+
+    s2 = mgr.create_session(session_id="beta", provider="gemini", model="gemini-2.5-flash")
+    s2.messages.append(Message(role="user", content="hello beta"))
+    s2.messages.append(Message(role="assistant", content="hi beta"))
+    mgr.save_session(s2)
+
+    latest = load_session(tmp_path, "latest")
+    assert latest.session_id == "beta"
+    assert len(latest.messages) == 2
+
+    loaded_alpha = mgr.load_session("alpha")
+    assert loaded_alpha.session_id == "alpha"
+    assert loaded_alpha.messages[0].content == "hello alpha"
+
+    summaries = list_sessions(tmp_path)
+    assert {s.session_id for s in summaries} == {"alpha", "beta"}
+    beta_summary = next(s for s in summaries if s.session_id == "beta")
+    assert beta_summary.message_count == 2
+    assert beta_summary.provider == "gemini"
+
+
+def test_sanitize_session_id_rejects_reserved_or_empty() -> None:
+    assert sanitize_session_id("my session/1") == "my-session-1"
+    for bad in ["", "latest", ".", "..", "///"]:
+        with pytest.raises(ValueError):
+            sanitize_session_id(bad)
+
+
+def test_session_rewind_restores_messages_and_files(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    target_file = tmp_path / "app.py"
+    target_file.write_text("v0\n", encoding="utf-8")
+
+    session = mgr.create_session(session_id="rewind-test", provider="openai", model="gpt-4.1")
+
+    # Turn 1: modifies app.py -> v1
+    snap1 = mgr.capture_file_snapshots(["app.py"])
+    target_file.write_text("v1\n", encoding="utf-8")
+    session.messages.extend([
+        Message(role="user", content="turn 1"),
+        Message(role="assistant", content="done 1"),
+    ])
+    session.turns.append(
+        TurnSnapshot(turn_index=1, start_message_count=0, end_message_count=2, user_prompt="turn 1", file_snapshots=snap1)
+    )
+
+    # Turn 2: modifies app.py -> v2 and creates new.txt
+    snap2 = mgr.capture_file_snapshots(["app.py", "new.txt"])
+    target_file.write_text("v2\n", encoding="utf-8")
+    new_file = tmp_path / "new.txt"
+    new_file.write_text("created in turn 2\n", encoding="utf-8")
+    session.messages.extend([
+        Message(role="user", content="turn 2"),
+        Message(role="assistant", content="done 2"),
+    ])
+    session.turns.append(
+        TurnSnapshot(turn_index=2, start_message_count=2, end_message_count=4, user_prompt="turn 2", file_snapshots=snap2)
+    )
+    mgr.save_session(session)
+
+    # Rewind to after turn 1
+    mgr.rewind(session, turn_index=1, restore_files=True)
+    assert len(session.messages) == 2
+    assert len(session.turns) == 1
+    assert target_file.read_text(encoding="utf-8") == "v1\n"
+    assert not new_file.exists()
+
+    # Rewind to turn 0 clears everything and restores v0
+    mgr.rewind(session, turn_index=0, restore_files=True)
+    assert session.messages == []
+    assert session.turns == []
+    assert target_file.read_text(encoding="utf-8") == "v0\n"
+
+
+def test_export_session_html_self_contained_and_escaped(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    session = mgr.create_session(session_id="export-1", name="Demo <Session>", provider="anthropic", model="claude-sonnet-4-20250514")
+    session.messages = [
+        Message(role="user", content="Check <script>alert(1)</script>"),
+        Message(
+            role="assistant",
+            content="Running tool.",
+            tool_calls=[ToolCall(id="tc_1", name="monoshell", arguments={"actions": [{"type": "list_dir", "path": "."}]})],
+        ),
+        Message(role="tool", content="README.md", tool_call_id="tc_1", name="monoshell"),
+    ]
+    session.meter = {
+        "turns": 1,
+        "total_input_tokens": 120,
+        "total_cached_tokens": 20,
+        "total_output_tokens": 45,
+        "estimated_cost_usd": 0.0012,
+        "elapsed_seconds": 1.4,
+    }
+
+    html_text = render_session_html(session)
+    assert "<!DOCTYPE html>" in html_text
+    assert "prefers-color-scheme: dark" in html_text
+    assert "<details><summary>Tool call: monoshell (tc_1)</summary>" in html_text
+    assert "<details><summary>Tool output: monoshell</summary>" in html_text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_text
+    assert "<script>alert(1)</script>" not in html_text
+    assert "$0.0012" in html_text
+
+    out_path = export_session_html(session, tmp_path / "exports" / "out.html")
+    assert out_path.exists()
+    assert out_path.read_text(encoding="utf-8") == html_text

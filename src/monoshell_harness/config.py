@@ -1,0 +1,133 @@
+"""Configuration loading and persistence for MonoShell-harness."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+USER_CONFIG_REL = Path(".monoshell") / "config.json"
+WORKSPACE_CONFIG_REL = Path(".monoshell") / "config.json"
+
+
+@dataclass
+class MonoShellConfig:
+    """Persistent configuration stored in user or workspace `.monoshell/config.json`."""
+
+    provider: str | None = None
+    model: str | None = None
+    api_base: str | None = None
+    max_turns: int = 25
+    auto_compact_threshold: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize configuration to a JSON-compatible dictionary."""
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> MonoShellConfig:
+        """Create a MonoShellConfig from a dictionary, applying defaults for missing keys."""
+        raw_max_turns = data.get("max_turns", 25)
+        max_turns = int(raw_max_turns) if raw_max_turns is not None else 25
+        raw_threshold = data.get("auto_compact_threshold")
+        auto_compact_threshold = int(raw_threshold) if raw_threshold is not None else None
+        return cls(
+            provider=data.get("provider"),
+            model=data.get("model"),
+            api_base=data.get("api_base"),
+            max_turns=max_turns,
+            auto_compact_threshold=auto_compact_threshold,
+        )
+
+
+def get_config_paths(
+    workspace_root: Path | None = None,
+    user_config_path: Path | None = None,
+) -> dict[str, Path]:
+    """Return user and workspace config file paths."""
+    user_path = user_config_path or (Path.home() / USER_CONFIG_REL)
+    paths: dict[str, Path] = {"user": user_path}
+    if workspace_root is not None:
+        paths["workspace"] = workspace_root.resolve() / WORKSPACE_CONFIG_REL
+    return paths
+
+
+def _read_config_file(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid config file {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise TypeError(f"Config file {path} must contain a JSON object.")
+    return data
+
+
+def load_config(
+    workspace_root: Path | None = None,
+    user_config_path: Path | None = None,
+) -> MonoShellConfig:
+    """Load merged configuration: defaults -> ~/.monoshell/config.json -> workspace .monoshell/config.json."""
+    merged: dict[str, Any] = {}
+    paths = get_config_paths(workspace_root=workspace_root, user_config_path=user_config_path)
+
+    for key in ("user", "workspace"):
+        path = paths.get(key)
+        if path is None or not path.exists():
+            continue
+        layer = _read_config_file(path)
+        for field_name, value in layer.items():
+            if value is not None or field_name == "auto_compact_threshold":
+                merged[field_name] = value
+
+    return MonoShellConfig.from_dict(merged)
+
+
+def save_config(
+    config: MonoShellConfig,
+    workspace_root: Path | None = None,
+    scope: str = "workspace",
+    user_config_path: Path | None = None,
+) -> Path:
+    """Save configuration to workspace or user `.monoshell/config.json` and return its path."""
+    paths = get_config_paths(workspace_root=workspace_root, user_config_path=user_config_path)
+    if scope == "user":
+        target = paths["user"]
+    elif scope == "workspace":
+        if "workspace" not in paths:
+            raise ValueError("workspace_root is required when saving workspace config.")
+        target = paths["workspace"]
+    else:
+        raise ValueError(f"Unknown config scope {scope!r}. Expected 'workspace' or 'user'.")
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(config.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return target
+
+
+def resolve_effective_config(
+    workspace_root: Path | None = None,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+    api_base: str | None = None,
+    max_turns: int | None = None,
+    auto_compact_threshold: int | None = None,
+    user_config_path: Path | None = None,
+) -> MonoShellConfig:
+    """Merge persisted config with explicit CLI/runtime overrides."""
+    base = load_config(workspace_root=workspace_root, user_config_path=user_config_path)
+    return MonoShellConfig(
+        provider=provider if provider is not None else base.provider,
+        model=model if model is not None else base.model,
+        api_base=api_base if api_base is not None else base.api_base,
+        max_turns=max_turns if max_turns is not None else base.max_turns,
+        auto_compact_threshold=(
+            auto_compact_threshold
+            if auto_compact_threshold is not None
+            else base.auto_compact_threshold
+        ),
+    )

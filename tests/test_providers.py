@@ -92,3 +92,118 @@ def test_factory_creates_providers(monkeypatch) -> None:
     p = create_provider("openrouter")
     assert p.name == "openrouter"
     assert isinstance(p, OpenAICompatProvider)
+
+
+def test_list_supported_providers_and_config_driven_factory(tmp_path) -> None:
+    from monoshell_harness.providers.factory import (
+        list_supported_providers,
+        load_provider_config,
+    )
+
+    supported = list_supported_providers()
+    assert {"openai", "openrouter", "groq", "ollama", "gemini", "anthropic"}.issubset(set(supported))
+
+    cfg_path = tmp_path / "providers.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "provider": "groq",
+                "providers": {
+                    "groq": {"model": "llama-3.3-70b-versatile", "api_key": "cfg-groq-key"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded_cfg = load_provider_config(cfg_path)
+    p = create_provider(config=loaded_cfg)
+    assert p.name == "groq"
+    assert isinstance(p, OpenAICompatProvider)
+    assert p.model == "llama-3.3-70b-versatile"
+    assert p.api_key == "cfg-groq-key"
+
+
+def test_post_json_retries_transient_http_errors(monkeypatch) -> None:
+    import io
+    import urllib.error
+
+    from monoshell_harness.providers import base as base_mod
+
+    attempts = {"count": 0}
+    sleeps: list[float] = []
+
+    class FakeResp:
+        def __init__(self, body: bytes) -> None:
+            self._body = body
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeOpener:
+        def open(self, req, timeout=120):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    429,
+                    "Too Many Requests",
+                    hdrs={"Retry-After": "0.5"},
+                    fp=io.BytesIO(b"rate limited"),
+                )
+            if attempts["count"] == 2:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    503,
+                    "Service Unavailable",
+                    hdrs={},
+                    fp=io.BytesIO(b"unavailable"),
+                )
+            return FakeResp(b'{"ok": true}')
+
+    monkeypatch.setattr(base_mod, "_build_opener", lambda url: FakeOpener())
+    monkeypatch.setattr(base_mod.time, "sleep", lambda s: sleeps.append(s))
+
+    result = base_mod.post_json("https://api.example.com/v1/chat", {"a": 1}, {}, max_retries=3, backoff_base=1.0)
+    assert result == {"ok": True}
+    assert attempts["count"] == 3
+    assert sleeps == [0.5, 2.0]
+
+
+def test_check_connection_handles_status_codes(monkeypatch) -> None:
+    import io
+    import urllib.error
+
+    from monoshell_harness.providers import base as base_mod
+
+    class FakeResp:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class OkOpener:
+        def open(self, req, timeout=10):
+            return FakeResp()
+
+    monkeypatch.setattr(base_mod, "_build_opener", lambda url: OkOpener())
+    ok, msg = base_mod.check_connection("https://api.example.com/v1")
+    assert ok is True
+    assert "200" in msg
+
+    class AuthErrOpener:
+        def open(self, req, timeout=10):
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", hdrs={}, fp=io.BytesIO(b""))
+
+    monkeypatch.setattr(base_mod, "_build_opener", lambda url: AuthErrOpener())
+    ok, msg = base_mod.check_connection("https://api.example.com/v1")
+    assert ok is False
+    assert "401" in msg

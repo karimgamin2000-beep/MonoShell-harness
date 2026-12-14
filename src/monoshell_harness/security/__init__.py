@@ -1,6 +1,6 @@
 """Typed ShellPlan security layer (no raw shell execution)."""
 
-from .executor import ShellPlanExecutor
+from .executor import MAX_OUTPUT_CHARS, ShellPlanExecutor, truncate_output
 from .models import (
     ActionPlan,
     ActionType,
@@ -19,6 +19,7 @@ from .models import (
 from .policy import CapabilityPolicy, ParseGapGuard
 
 __all__ = [
+    "MAX_OUTPUT_CHARS",
     "ActionPlan",
     "ActionType",
     "CapabilityPolicy",
@@ -35,4 +36,5 @@ __all__ = [
     "ShellPlanExecutor",
     "TypedAction",
     "WriteFileAction",
+    "truncate_output",
 ]

@@ -9,8 +9,9 @@ from .base import (
     ProviderResponse,
     ToolCall,
     UsageStats,
+    check_connection,
 )
-from .factory import create_provider
+from .factory import create_provider, list_supported_providers, load_provider_config
 from .gemini import GeminiProvider
 from .openai_compat import OpenAICompatProvider
 
@@ -25,5 +26,8 @@ __all__ = [
     "ProviderResponse",
     "ToolCall",
     "UsageStats",
+    "check_connection",
     "create_provider",
+    "list_supported_providers",
+    "load_provider_config",
 ]

@@ -76,3 +76,36 @@ def test_executor_write_edit_read_search_and_run_python(tmp_path) -> None:
     assert "hello.py:2:" in results[3].stdout
     assert "hello.py" in results[4].stdout
     assert results[5].stdout.strip() == "world"
+
+
+def test_output_truncation_helper_and_executor(tmp_path) -> None:
+    from monoshell_harness.security.executor import MAX_OUTPUT_CHARS, truncate_output
+
+    short = "hello"
+    assert truncate_output(short, max_chars=100) == short
+    assert truncate_output("abc", max_chars=0) == ""
+
+    long_text = "x" * 500
+    truncated = truncate_output(long_text, max_chars=120)
+    assert len(truncated) <= 120
+    assert "output truncated: showed" in truncated
+    assert "of 500 chars" in truncated
+
+    big_file = tmp_path / "big.txt"
+    big_file.write_text("A" * (MAX_OUTPUT_CHARS + 500), encoding="utf-8")
+    policy = CapabilityPolicy(tmp_path)
+    executor = ShellPlanExecutor(policy)
+    res = executor.execute_action(ReadFileAction(path="big.txt"))
+    assert res.exit_code == 0
+    assert len(res.stdout) <= MAX_OUTPUT_CHARS
+    assert "output truncated:" in res.stdout
+
+
+def test_windows_and_posix_path_traversal_blocked(tmp_path) -> None:
+    policy = CapabilityPolicy(tmp_path)
+    for bad_path in ["C:relative.py", "..\\secret.txt", "sub\\..\\..\\outside.txt"]:
+        with pytest.raises(PolicyViolationError):
+            policy.validate_path(bad_path, must_exist=False)
+
+    with pytest.raises(PolicyViolationError):
+        policy.authorize_and_compile(RunCommandAction(program="python", args=("..\\evil.py",)))

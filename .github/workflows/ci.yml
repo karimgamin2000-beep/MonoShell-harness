@@ -23,14 +23,26 @@ jobs:
       - name: Install dependencies
         run: uv sync --extra dev
 
-      - name: Verify README structure
+      - name: Verify README and docs structure
         run: |
           python -c "
           from pathlib import Path
           readme = Path('README.md').read_text(encoding='utf-8')
-          for section in ['# MonoShell-harness', '## What the Project Is', '## Key Features', '## Installation & Usage', '## License']:
-              assert section in readme, f'Missing README section: {section}'
-          print('README structure OK')
+          for marker in ['docs/assets/readme-header.svg', '## Why MonoShell-harness?', '## Architecture Overview', '## Quickstart', '## Documentation', '## License']:
+              assert marker in readme, f'Missing README section/marker: {marker}'
+          required_docs = [
+              'CHANGELOG.md',
+              'CONTRIBUTING.md',
+              'SECURITY.md',
+              'docs/assets/readme-header.svg',
+              'docs/usage.md',
+              'docs/security.md',
+              'docs/config.md',
+              'docs/architecture.md',
+          ]
+          for doc in required_docs:
+              assert Path(doc).is_file(), f'Missing required doc file: {doc}'
+          print('README and docs structure OK')
           "
 
       - name: Run ruff

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 190" width="640" height="190" role="img" aria-label="MonoShell-harness: Minimalist, secure-by-design single-tool coding agent harness">
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b0f17" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+    <linearGradient id="accent-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#22d3ee" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <pattern id="dot-grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#1e293b" />
+    </pattern>
+  </defs>
+
+  <!-- Card Background -->
+  <rect x="1" y="1" width="638" height="188" rx="12" fill="url(#bg-grad)" stroke="#263042" stroke-width="1.5" />
+  <rect x="2" y="2" width="636" height="186" rx="11" fill="url(#dot-grid)" opacity="0.7" />
+
+  <!-- Top subtle accent bar -->
+  <rect x="36" y="24" width="48" height="3" rx="1.5" fill="url(#accent-grad)" />
+
+  <!-- Shield + Terminal Emblem -->
+  <g transform="translate(36, 48)">
+    <path d="M40 2 L74 14 V44 C74 66 58 82 40 90 C22 82 6 66 6 44 V14 Z"
+          fill="#0f172a" stroke="url(#accent-grad)" stroke-width="2.5" />
+    <!-- Prompt >_ inside shield -->
+    <polyline points="24,36 35,45 24,54" fill="none" stroke="#22d3ee" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    <line x1="40" y1="54" x2="55" y2="54" stroke="#10b981" stroke-width="3" stroke-linecap="round" />
+  </g>
+
+  <!-- Title & Tagline -->
+  <text x="134" y="82" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#f8fafc" letter-spacing="-0.5">
+    MonoShell-harness
+  </text>
+  <text x="134" y="108" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" fill="#94a3b8">
+    Minimalist, secure-by-design single-tool coding agent harness.
+  </text>
+
+  <!-- Feature Pills -->
+  <g transform="translate(134, 126)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5">
+    <rect x="0" y="0" width="112" height="24" rx="6" fill="#0f172a" stroke="#1e293b" stroke-width="1" />
+    <circle cx="13" cy="12" r="3" fill="#22d3ee" />
+    <text x="23" y="16" fill="#cbd5e1">1 Typed Tool</text>
+
+    <rect x="122" y="0" width="96" height="24" rx="6" fill="#0f172a" stroke="#1e293b" stroke-width="1" />
+    <circle cx="135" cy="12" r="3" fill="#10b981" />
+    <text x="145" y="16" fill="#cbd5e1">shell=False</text>
+
+    <rect x="228" y="0" width="124" height="24" rx="6" fill="#0f172a" stroke="#1e293b" stroke-width="1" />
+    <circle cx="241" cy="12" r="3" fill="#38bdf8" />
+    <text x="251" y="16" fill="#cbd5e1">ParseGapGuard</text>
+  </g>
+</svg>

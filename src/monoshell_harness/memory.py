@@ -50,3 +50,35 @@ class TranscriptMemory:
     @staticmethod
     def context_char_count(messages: list[Message]) -> int:
         return sum(len(m.content) for m in messages)
+
+    @staticmethod
+    def compact_messages(messages: list[Message], keep_recent: int = 6) -> list[Message]:
+        """Summarize older messages into a compact note while preserving recent turns."""
+        if keep_recent < 1 or len(messages) <= keep_recent:
+            return list(messages)
+
+        # Avoid splitting an assistant tool_calls message from its following tool results.
+        split_idx = len(messages) - keep_recent
+        while split_idx > 0 and messages[split_idx].role == "tool":
+            split_idx -= 1
+        if split_idx <= 1:
+            return list(messages)
+
+        older = messages[:split_idx]
+        recent = messages[split_idx:]
+        user_prompts = [m.content.strip() for m in older if m.role == "user" and m.content.strip()]
+        tool_count = sum(len(m.tool_calls) for m in older if m.tool_calls)
+        summary_lines = [
+            f"[Auto-compacted {len(older)} earlier messages ({tool_count} tool calls)]",
+        ]
+        if user_prompts:
+            summary_lines.append("Earlier user requests: " + " | ".join(p[:120] for p in user_prompts[:5]))
+        last_assistant = next(
+            (m.content.strip() for m in reversed(older) if m.role == "assistant" and m.content.strip()),
+            "",
+        )
+        if last_assistant:
+            summary_lines.append(f"Last assistant note: {last_assistant[:240]}")
+
+        compacted_msg = Message(role="user", content="\n".join(summary_lines))
+        return [compacted_msg, *recent]

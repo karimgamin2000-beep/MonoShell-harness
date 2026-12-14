@@ -7,12 +7,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .config import MonoShellConfig
+from .export import export_session_html
 from .memory import TranscriptMemory
 from .meter import TurnMeter
 from .providers.base import LLMProvider, Message, ToolCall
 from .security.executor import ShellPlanExecutor
 from .security.models import ActionPlan, ExecutionResult, PolicyViolationError
 from .security.policy import CapabilityPolicy
+from .session import SessionData, SessionManager, TurnSnapshot
 
 _PROMPT_PATH = Path(__file__).resolve().parent / "prompt.md"
 
@@ -41,6 +44,29 @@ class HarnessConfig:
     workspace_root: Path
     max_turns: int = 25
     transcript_rel_path: str = ".monoshell/transcript.json"
+    auto_compact_threshold: int | None = None
+    session_id: str | None = None
+    track_file_snapshots: bool = True
+
+    @classmethod
+    def from_monoshell_config(
+        cls,
+        workspace_root: Path,
+        cfg: MonoShellConfig,
+        *,
+        session_id: str | None = None,
+        transcript_rel_path: str = ".monoshell/transcript.json",
+        track_file_snapshots: bool = True,
+    ) -> HarnessConfig:
+        """Build a HarnessConfig from a loaded MonoShellConfig."""
+        return cls(
+            workspace_root=workspace_root,
+            max_turns=cfg.max_turns,
+            transcript_rel_path=transcript_rel_path,
+            auto_compact_threshold=cfg.auto_compact_threshold,
+            session_id=session_id,
+            track_file_snapshots=track_file_snapshots,
+        )
 
 
 class MonoShellHarness:
@@ -54,25 +80,100 @@ class MonoShellHarness:
         meter: TurnMeter | None = None,
         on_tool_call: Callable[[ToolCall, str], None] | None = None,
         on_meter: Callable[[str], None] | None = None,
+        session_manager: SessionManager | None = None,
     ) -> None:
         self.provider = provider
         self.config = config
         self.policy = policy or CapabilityPolicy(config.workspace_root)
         self.executor = ShellPlanExecutor(self.policy)
         self.memory = TranscriptMemory(config.workspace_root, config.transcript_rel_path)
-        self.meter = meter or TurnMeter()
+        self.meter = meter or TurnMeter.from_model(
+            model=getattr(provider, "model", None),
+            provider=getattr(provider, "name", None),
+        )
         self.on_tool_call = on_tool_call
         self.on_meter = on_meter
+        self.session_manager = session_manager or SessionManager(config.workspace_root)
         self.messages: list[Message] = []
         self.system_prompt = load_system_prompt(config.transcript_rel_path)
+        self.session: SessionData = self._init_session(config.session_id)
+
+    def _init_session(self, session_id: str | None) -> SessionData:
+        if session_id:
+            try:
+                loaded = self.session_manager.load_session(session_id)
+                self.messages = list(loaded.messages)
+                return loaded
+            except FileNotFoundError:
+                pass
+        return self.session_manager.create_session(
+            session_id=session_id,
+            provider=getattr(self.provider, "name", ""),
+            model=getattr(self.provider, "model", ""),
+        )
+
+    def _sync_and_save_session(self) -> None:
+        self.session.provider = getattr(self.provider, "name", self.session.provider)
+        self.session.model = getattr(self.provider, "model", self.session.model)
+        self.session.messages = list(self.messages)
+        ctx_chars = self.memory.context_char_count(self.messages)
+        self.session.meter = self.meter.summary(ctx_chars)
+        self.session_manager.save_session(self.session)
 
     def load_previous_session(self) -> int:
         self.messages = self.memory.load()
+        self.session.messages = list(self.messages)
+        return len(self.messages)
+
+    def load_session(self, session_id: str = "latest") -> int:
+        """Load a named or latest persistent session into the harness."""
+        loaded = self.session_manager.load_session(session_id)
+        self.session = loaded
+        self.messages = list(loaded.messages)
+        self.memory.save(self.messages)
         return len(self.messages)
 
     def clear_session(self) -> None:
         self.messages = []
         self.memory.save(self.messages)
+        self.session = self.session_manager.create_session(
+            provider=getattr(self.provider, "name", ""),
+            model=getattr(self.provider, "model", ""),
+        )
+
+    def rewind(self, turn_index: int, *, restore_files: bool = True) -> int:
+        """Rewind the current session to `turn_index` and sync transcript memory."""
+        self.session_manager.rewind(self.session, turn_index, restore_files=restore_files)
+        self.messages = list(self.session.messages)
+        self.memory.save(self.messages)
+        return len(self.messages)
+
+    def export_html(self, output_path: Path | None = None, *, title: str | None = None) -> Path:
+        """Export the current session to a self-contained HTML file."""
+        self.session.messages = list(self.messages)
+        ctx_chars = self.memory.context_char_count(self.messages)
+        self.session.meter = self.meter.summary(ctx_chars)
+        return export_session_html(self.session, output_path=output_path, title=title)
+
+    def compact_history(self, keep_recent: int = 6) -> int:
+        """Compact older messages into a summary note, returning the new message count."""
+        self.messages = self.memory.compact_messages(self.messages, keep_recent=keep_recent)
+        self.memory.save(self.messages)
+        return len(self.messages)
+
+    def _collect_mutating_paths(self, tc: ToolCall) -> list[str]:
+        if tc.name != "monoshell" or not isinstance(tc.arguments, dict):
+            return []
+        actions = tc.arguments.get("actions")
+        if not isinstance(actions, list):
+            return []
+        paths: list[str] = []
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            if action.get("type") in {"write_file", "edit_file"} and isinstance(action.get("path"), str):
+                paths.append(action["path"])
+        return paths
 
     def _execute_tool_call(self, tc: ToolCall, turn_index: int) -> str:
         if tc.name != "monoshell":
@@ -88,12 +189,21 @@ class MonoShellHarness:
 
     def run_task(self, user_prompt: str) -> str:
         """Run the autonomous agent loop for one user prompt until final answer or max_turns."""
+        start_msg_count = len(self.messages)
+        user_turn_index = len(self.session.turns) + 1
+        pre_turn_files: dict[str, str | None] = {}
+
         self.messages.append(Message(role="user", content=user_prompt))
         self.memory.save(self.messages)
 
         final_reply = ""
         for turn in range(1, self.config.max_turns + 1):
             self.messages = self.memory.sync_from_disk_if_edited(self.messages)
+            threshold = self.config.auto_compact_threshold
+            if threshold is not None and self.memory.context_char_count(self.messages) >= threshold:
+                self.messages = self.memory.compact_messages(self.messages)
+                self.memory.save(self.messages)
+
             response = self.provider.complete(self.system_prompt, self.messages)
             self.meter.record(response.usage)
 
@@ -114,6 +224,13 @@ class MonoShellHarness:
                 break
 
             for tc in response.tool_calls:
+                if self.config.track_file_snapshots:
+                    mutating_paths = self._collect_mutating_paths(tc)
+                    if mutating_paths:
+                        snaps = self.session_manager.capture_file_snapshots(mutating_paths)
+                        for rel_path, content in snaps.items():
+                            pre_turn_files.setdefault(rel_path, content)
+
                 output = self._execute_tool_call(tc, turn)
                 if self.on_tool_call:
                     self.on_tool_call(tc, output)
@@ -138,4 +255,14 @@ class MonoShellHarness:
                 f"Last output: {json.dumps(self.messages[-1].content)}"
             )
 
+        self.session.turns.append(
+            TurnSnapshot(
+                turn_index=user_turn_index,
+                start_message_count=start_msg_count,
+                end_message_count=len(self.messages),
+                user_prompt=user_prompt,
+                file_snapshots=pre_turn_files,
+            )
+        )
+        self._sync_and_save_session()
         return final_reply

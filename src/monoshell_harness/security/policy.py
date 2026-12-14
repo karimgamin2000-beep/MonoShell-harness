@@ -5,7 +5,7 @@ from __future__ import annotations
 import fnmatch
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .models import (
     ActionType,
@@ -118,12 +118,13 @@ class CapabilityPolicy:
             raise PolicyViolationError("Control or null byte in path", vector="null_byte_injection")
 
         candidate = Path(rel_path)
-        if candidate.is_absolute():
+        win_candidate = PureWindowsPath(rel_path)
+        if candidate.is_absolute() or candidate.drive or win_candidate.is_absolute() or win_candidate.drive:
             raise PolicyViolationError(
                 f"Absolute paths are forbidden: {rel_path}",
                 vector="absolute_path_escape",
             )
-        if ".." in candidate.parts:
+        if ".." in candidate.parts or ".." in win_candidate.parts:
             raise PolicyViolationError(
                 f"Parent traversal '..' is forbidden: {rel_path}",
                 vector="path_traversal",
@@ -234,7 +235,7 @@ class CapabilityPolicy:
                 )
             for arg in action.args:
                 ParseGapGuard.validate_arg(arg)
-                if ".." in Path(arg).parts:
+                if ".." in Path(arg).parts or ".." in PureWindowsPath(arg).parts:
                     raise PolicyViolationError(
                         f"Parent traversal '..' forbidden in argument: {arg}",
                         vector="path_traversal",

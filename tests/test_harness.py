@@ -95,3 +95,61 @@ def test_harness_blocks_raw_shell_and_reports_policy_error_to_model(tmp_path) ->
     tool_msgs = [m for m in harness.messages if m.role == "tool"]
     assert len(tool_msgs) == 1
     assert "PolicyViolationError" in tool_msgs[0].content
+
+
+def test_harness_session_rewind_export_and_compaction(tmp_path) -> None:
+    from monoshell_harness.config import MonoShellConfig
+
+    provider = FakeProvider(
+        [
+            ProviderResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="monoshell",
+                        arguments={"actions": [{"type": "write_file", "path": "x.txt", "content": "turn1"}]},
+                    )
+                ],
+                usage=UsageStats(input_tokens=50, output_tokens=10),
+            ),
+            ProviderResponse(content="Turn 1 complete.", tool_calls=[]),
+            ProviderResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="c2",
+                        name="monoshell",
+                        arguments={"actions": [{"type": "write_file", "path": "x.txt", "content": "turn2", "overwrite": True}]},
+                    )
+                ],
+                usage=UsageStats(input_tokens=60, output_tokens=10),
+            ),
+            ProviderResponse(content="Turn 2 complete.", tool_calls=[]),
+        ]
+    )
+
+    cfg = MonoShellConfig(provider="fake", model="fake-1", max_turns=5)
+    harness_cfg = HarnessConfig.from_monoshell_config(tmp_path, cfg, session_id="work-1")
+    harness = MonoShellHarness(provider=provider, config=harness_cfg)
+
+    assert harness.run_task("Write v1") == "Turn 1 complete."
+    assert (tmp_path / "x.txt").read_text(encoding="utf-8") == "turn1"
+
+    assert harness.run_task("Write v2") == "Turn 2 complete."
+    assert (tmp_path / "x.txt").read_text(encoding="utf-8") == "turn2"
+
+    html_path = harness.export_html(tmp_path / "session.html")
+    assert html_path.exists()
+    assert "Turn 2 complete." in html_path.read_text(encoding="utf-8")
+
+    # Rewind to turn 1 restores x.txt to turn1
+    msg_count = harness.rewind(1, restore_files=True)
+    assert msg_count > 0
+    assert (tmp_path / "x.txt").read_text(encoding="utf-8") == "turn1"
+
+    # Load session into a fresh harness instance
+    harness2 = MonoShellHarness(provider=provider, config=HarnessConfig(workspace_root=tmp_path))
+    loaded_count = harness2.load_session("work-1")
+    assert loaded_count == msg_count
+    assert harness2.compact_history(keep_recent=2) <= loaded_count

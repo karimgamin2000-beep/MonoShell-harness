@@ -1,37 +1,68 @@
-# MonoShell-harness
+<div align="center">
+  <img src="docs/assets/readme-header.svg" alt="MonoShell-harness" width="640" />
 
-A minimalist, **secure-by-design** single-tool coding agent harness for Windows, Linux, and macOS.
+  <p>
+    <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="License: MIT" /></a>
+    <a href="docs/security.md"><img src="https://img.shields.io/badge/execution-shell%3DFalse-22d3ee?style=flat-square" alt="shell=False" /></a>
+    <a href="docs/security.md"><img src="https://img.shields.io/badge/security-ShellPlan%20%2B%20ParseGapGuard-0ea5e9?style=flat-square" alt="ShellPlan + ParseGapGuard" /></a>
+    <a href="docs/usage.md"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-64748b?style=flat-square" alt="Cross-Platform" /></a>
+  </p>
 
-## What the Project Is
+  <p>
+    <strong>A minimalist, secure-by-design single-tool coding agent harness.</strong><br />
+    One loop. One typed <code>monoshell</code> tool. Zero <code>shell=True</code>.
+  </p>
+</div>
 
-`MonoShell-harness` (`monoshell` / `msh`) gives a frontier LLM one minimal loop, a ~180-word descriptive system prompt, self-editable transcript memory, a transparent per-turn usage meter, and a **single typed `monoshell` tool** — without bloated multi-tool schemas, rigid workflows, or raw `shell=True` execution.
+---
 
-> Inspired by the minimalist harness philosophy of [microsoft/FreeHand](https://github.com/microsoft/FreeHand), reimagined as a cross-platform, Windows-native, security-first implementation.
+## Why MonoShell-harness?
 
-## Why It Exists
+Most coding agent harnesses either ship **dozens of overlapping tools** with heavy system prompts, or pass **raw `bash -c` strings** straight to an OS shell — exposing local machines to command injection, path traversal, and ParseGap bypasses.
 
-Traditional coding agent harnesses ship dozens of overlapping tools, heavy system prompts, and fixed compaction thresholds. At the same time, passing raw `bash -c` strings from an LLM straight to the OS exposes local machines to command injection and ParseGap bypasses.
+`MonoShell-harness` (`monoshell` / `msh`) pairs **minimalist model autonomy** with **zero-shell typed execution**:
 
-`MonoShell-harness` solves both problems:
-1. **Minimalist autonomy**: one loop, one tool, model-managed context.
-2. **Secure-by-design execution**: every action is a typed `ShellPlan` (`ActionPlan`) validated by `CapabilityPolicy` and `ParseGapGuard` before running with `shell=False`, confined strictly inside the workspace.
+| Capability | Typical Agent Harness | `microsoft/FreeHand` | `MonoShell-harness` |
+| --- | --- | --- | --- |
+| **Tool Surface** | 15–30 overlapping tools | 1 raw `bash` tool | **1 typed `monoshell` tool** (`ActionPlan`) |
+| **Shell Execution** | `shell=True` / `bash -c` | `bash` subprocess | **`shell=False` only** (`ShellPlanExecutor`) |
+| **Security Boundary** | Prompt instructions / ad-hoc regex | OS user permissions | **`CapabilityPolicy` + `ParseGapGuard`** |
+| **Windows Native** | Often POSIX / WSL assumed | POSIX-first | **Native Windows, macOS & Linux** |
+| **Context Memory** | Hidden opaque compaction | Self-editable transcript | **Self-editable transcript + optional compaction** |
+| **Sessions & Rewind** | Linear or none | File-based | **Named sessions + turn-level `/rewind` + HTML export** |
+| **Provider SDKs** | Heavy vendor SDKs | OpenAI / vendor-specific | **Zero-SDK stdlib HTTP** (7 providers + retries) |
 
-## Key Features
+> *Inspired by the minimalist harness philosophy of [microsoft/FreeHand](https://github.com/microsoft/FreeHand), reimagined as a cross-platform, Windows-native, security-first implementation.*
 
-- **Single Typed Tool (`monoshell`)**: executes ordered `ActionPlan` batches (`read_file`, `write_file`, `edit_file`, `list_dir`, `search_text`, `git_status`, `git_diff`, `run_command`) with `shell=False` and a sanitized environment.
-- **Self-Editable Context Memory**: conversation state is persisted to `.monoshell/transcript.json`. The model can read, prune, or reorganize its own transcript; on-disk edits are automatically reloaded on the next turn.
-- **Transparent Turn Meter**: appends turn count, approximate context tokens, input/output/cached tokens, estimated cost, and elapsed time after every turn.
-- **Zero-SDK Multi-Provider Support**: built on Python stdlib HTTP for fast installs across **OpenAI**, **OpenRouter**, **Groq**, **Ollama**, **LiteLLM** (`openai-compat`), **Google Gemini**, and **Anthropic**.
-- **Cross-Platform CLI**: works natively on Windows, macOS, and Linux in both interactive (`monoshell`) and headless (`monoshell -p "..."`) modes.
+---
 
-## Challenges Faced & How They Were Overcome
+## Architecture Overview
 
-- **Balancing "one tool" simplicity with OS safety**: Instead of exposing 15+ separate tools or allowing raw `bash -c`, `MonoShell-harness` uses a single `monoshell` tool backed by a typed `ActionPlan` schema and pre-flight `CapabilityPolicy` authorization (`..` traversal blocking, `.env`/`*.key` protection, allowlisted dev binaries, and `ParseGapGuard` checks).
-- **Native Windows compatibility**: Replaced POSIX-only shell assumptions with Python `pathlib` builtins for file/search operations and `sys.executable` resolution for `python`/`pytest` commands.
+```
+User (Interactive REPL / Headless -p)
+        │
+        ▼
+  cli.py (Rich + prompt_toolkit, slash commands, sessions, HTML export)
+        │
+        ▼
+  harness.py (~180-word prompt.md, memory.py sync, model-aware meter.py)
+        │
+        ├──▶ providers/ (Zero-SDK HTTP + exponential backoff: OpenAI, OpenRouter,
+        │                Groq, Ollama, OpenAI-compat, Gemini, Anthropic)
+        │
+        └──▶ security/  (ActionPlan -> CapabilityPolicy + ParseGapGuard -> ShellPlanExecutor)
+                         • Builtins (pathlib): read_file, write_file, edit_file, list_dir, search_text
+                         • Subprocess (shell=False, sanitized env): git_status, git_diff, run_command
+```
 
-## Installation & Usage
+See [docs/architecture.md](docs/architecture.md) and [docs/security.md](docs/security.md) for the full design.
 
-Requires **Python 3.10+**.
+---
+
+## Quickstart
+
+Requires **Python 3.10+** and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 git clone https://github.com/karimgamin2000-beep/MonoShell-harness.git
@@ -39,25 +70,67 @@ cd MonoShell-harness
 uv sync --extra dev
 ```
 
-### Quick Start
+### Interactive & Headless
 
 ```bash
-# Set your provider API key (e.g., OpenAI, OpenRouter, Gemini, or Anthropic)
 export OPENAI_API_KEY="sk-..."
 
-# Interactive mode
+# Interactive REPL
 uv run monoshell
 
-# Headless mode
+# Headless single-task mode
 uv run monoshell -p "Add unit tests for utils.py and run pytest"
+```
 
-# Resume previous session
+### Sessions, Rewind & HTML Export
+
+```bash
+# Start or resume a named session
+uv run monoshell --session auth-refactor
+
+# Resume the latest session
 uv run monoshell -c
 
-# Use Gemini or OpenRouter
-GEMINI_API_KEY="..." uv run monoshell --provider gemini --model gemini-2.5-flash
-OPENROUTER_API_KEY="..." uv run monoshell --provider openrouter --model openai/gpt-4.1
+# List all saved sessions
+uv run monoshell --list-sessions
+
+# Export a session to a self-contained HTML report
+uv run monoshell --session auth-refactor --export-html report.html
 ```
+
+Inside the REPL, use `/sessions`, `/rewind <turn>`, `/export [path]`, `/cost`, `/config`, and `/providers`.
+
+### Providers & Configuration
+
+Zero-SDK adapters work out of the box with **OpenAI**, **OpenRouter**, **Groq**, **Ollama**, **OpenAI-compatible** (`LiteLLM` / `vLLM`), **Google Gemini**, and **Anthropic**:
+
+```bash
+# Gemini
+GEMINI_API_KEY="..." uv run monoshell --provider gemini --model gemini-2.5-flash
+
+# OpenRouter
+OPENROUTER_API_KEY="..." uv run monoshell --provider openrouter --model openai/gpt-4.1
+
+# Local Ollama (no API key needed)
+uv run monoshell --provider ollama --model qwen2.5-coder:14b
+
+# Save workspace or user defaults
+uv run monoshell config --provider openrouter --model openai/gpt-4.1 --scope workspace
+```
+
+---
+
+## Documentation
+
+- [Usage Guide](docs/usage.md) — Interactive REPL, slash commands, headless mode, sessions, and CLI flags
+- [Security Architecture](docs/security.md) — `ShellPlan`, `CapabilityPolicy`, `ParseGapGuard`, and `ShellPlanExecutor`
+- [Configuration Guide](docs/config.md) — Layered `config.json`, precedence, and environment variables
+- [Architecture Overview](docs/architecture.md) — Module layout and core agent loop
+- [Security Policy](SECURITY.md) — Threat model and vulnerability reporting
+- [Contributing](CONTRIBUTING.md) — Development setup, tests, and PR guidelines
+- [Changelog](CHANGELOG.md) — Release history
+
+---
 
 ## Development & Tests
 
@@ -65,11 +138,6 @@ OPENROUTER_API_KEY="..." uv run monoshell --provider openrouter --model openai/g
 uv run pytest -v
 uv run ruff check src tests
 ```
-
-## Roadmap
-
-- **v1 (Current)**: Complete CLI core, `ShellPlan` security engine, multi-provider adapters, self-editable memory, and turn meter.
-- **v2 (Planned)**: Local Web UI (`monoshell web`) and Desktop companion app.
 
 ## License
 

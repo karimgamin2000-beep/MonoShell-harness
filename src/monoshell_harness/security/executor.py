@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from .models import (
@@ -35,6 +36,24 @@ _SAFE_ENV_KEYS: tuple[str, ...] = (
 )
 
 
+MAX_OUTPUT_CHARS = 16_000
+
+
+def truncate_output(text: str, max_chars: int = MAX_OUTPUT_CHARS) -> str:
+    """Truncate large stdout/stderr strings so they never blow up LLM context."""
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    notice = f"\n...[output truncated: showed {{kept}} of {len(text)} chars]"
+    # Reserve space for the notice; if max_chars is tiny, hard-slice.
+    max_notice_len = len(notice.format(kept=max_chars))
+    if max_chars <= max_notice_len:
+        return text[:max_chars]
+    kept = max_chars - max_notice_len
+    return text[:kept] + notice.format(kept=kept)
+
+
 def _build_sanitized_env() -> dict[str, str]:
     """Return a minimal environment without API secrets or dynamic linker overrides."""
     return {k: os.environ[k] for k in _SAFE_ENV_KEYS if k in os.environ}
@@ -43,9 +62,15 @@ def _build_sanitized_env() -> dict[str, str]:
 class ShellPlanExecutor:
     """Executes typed ActionPlans without invoking any shell interpreter."""
 
-    def __init__(self, policy: CapabilityPolicy, default_timeout_seconds: int = 30) -> None:
+    def __init__(
+        self,
+        policy: CapabilityPolicy,
+        default_timeout_seconds: int = 30,
+        max_output_chars: int = MAX_OUTPUT_CHARS,
+    ) -> None:
         self.policy = policy
         self.default_timeout_seconds = default_timeout_seconds
+        self.max_output_chars = max_output_chars
         self.audit_log: list[ExecutionResult] = []
 
     def execute_action(self, action: TypedAction) -> ExecutionResult:
@@ -73,6 +98,8 @@ class ShellPlanExecutor:
                     env=_build_sanitized_env(),
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=timeout,
                 )
                 result = ExecutionResult(
@@ -101,6 +128,13 @@ class ShellPlanExecutor:
                     stderr=f"Executable not found: {argv[0]}",
                     duration_ms=(time.perf_counter() - start) * 1000.0,
                 )
+
+        if len(result.stdout) > self.max_output_chars or len(result.stderr) > self.max_output_chars:
+            result = replace(
+                result,
+                stdout=truncate_output(result.stdout, self.max_output_chars),
+                stderr=truncate_output(result.stderr, self.max_output_chars),
+            )
 
         self.audit_log.append(result)
         return result

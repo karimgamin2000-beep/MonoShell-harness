@@ -36,3 +36,37 @@ def test_transcript_memory_detects_model_self_edits(tmp_path) -> None:
     synced = mem.sync_from_disk_if_edited(original)
     assert len(synced) == 1
     assert synced[0].content == "summary of msg 1 & msg 2"
+
+
+def test_meter_model_aware_pricing_context_bar_and_summary() -> None:
+    from monoshell_harness.meter import DEFAULT_PRICING, get_model_pricing
+
+    gpt41 = get_model_pricing("gpt-4.1", "openai")
+    assert gpt41.input_per_million == 2.0
+    assert gpt41.context_window == 1_047_576
+
+    anthropic_def = get_model_pricing("unknown-claude", "anthropic")
+    assert anthropic_def.input_per_million == 3.0
+
+    fallback = get_model_pricing("unknown-model", "unknown-provider")
+    assert fallback == DEFAULT_PRICING
+
+    meter = TurnMeter.from_model("gemini-2.5-flash", "gemini")
+    meter.record(UsageStats(input_tokens=2000, output_tokens=500, cached_tokens=1000))
+    bar = meter.format_context_bar(context_chars=40_000, width=10)
+    assert bar.startswith("[")
+    assert "/1,048,576 tok)" in bar
+
+    summary = meter.summary(context_chars=400)
+    assert summary["model"] == "gemini-2.5-flash"
+    assert summary["turns"] == 1
+    assert summary["total_input_tokens"] == 2000
+    assert summary["context_chars"] == 400
+
+
+def test_transcript_memory_compact_messages() -> None:
+    msgs = [Message(role="user", content=f"step {i}") for i in range(10)]
+    compacted = TranscriptMemory.compact_messages(msgs, keep_recent=4)
+    assert len(compacted) == 5
+    assert "[Auto-compacted 6 earlier messages" in compacted[0].content
+    assert compacted[1].content == "step 6"
