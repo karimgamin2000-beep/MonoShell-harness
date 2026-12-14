@@ -1,0 +1,78 @@
+"""Tests for ShellPlan security layer (CapabilityPolicy, ParseGapGuard, ShellPlanExecutor)."""
+
+from __future__ import annotations
+
+import pytest
+
+from monoshell_harness.security import (
+    ActionPlan,
+    CapabilityPolicy,
+    EditFileAction,
+    ListDirAction,
+    ParseGapGuard,
+    PolicyViolationError,
+    ReadFileAction,
+    RunCommandAction,
+    SearchTextAction,
+    ShellPlanExecutor,
+    WriteFileAction,
+)
+
+
+def test_parsegap_rejects_raw_shell_vectors() -> None:
+    with pytest.raises(PolicyViolationError) as exc_info:
+        ActionPlan.from_dict({"command": "ls -la && cat .env"})
+    assert exc_info.value.vector == "pipeline_or_chain"
+
+    with pytest.raises(PolicyViolationError) as exc_info2:
+        ParseGapGuard.reject_raw_shell("echo $(whoami)")
+    assert exc_info2.value.vector == "command_substitution"
+
+    with pytest.raises(PolicyViolationError) as exc_info3:
+        ParseGapGuard.reject_raw_shell("bash -c 'id'")
+    assert exc_info3.value.vector == "shell_invocation"
+
+
+def test_capability_policy_blocks_escape_and_sensitive_files(tmp_path) -> None:
+    (tmp_path / ".env").write_text("SECRET=123", encoding="utf-8")
+    (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
+    policy = CapabilityPolicy(tmp_path)
+
+    for bad_path in ["../etc/passwd", str(tmp_path / "app.py"), ".env", "id_rsa", "bad\x00path"]:
+        with pytest.raises(PolicyViolationError):
+            policy.validate_path(bad_path, must_exist=False)
+
+
+def test_capability_policy_blocks_disallowed_programs_and_parsegap_args(tmp_path) -> None:
+    policy = CapabilityPolicy(tmp_path)
+    with pytest.raises(PolicyViolationError) as exc_info:
+        policy.authorize_and_compile(RunCommandAction(program="bash", args=("-c", "ls")))
+    assert exc_info.value.vector == "program_not_allowed"
+
+    with pytest.raises(PolicyViolationError) as exc_info2:
+        policy.authorize_and_compile(RunCommandAction(program="python", args=("$(whoami)",)))
+    assert exc_info2.value.vector == "command_substitution"
+
+
+def test_executor_write_edit_read_search_and_run_python(tmp_path) -> None:
+    policy = CapabilityPolicy(tmp_path)
+    executor = ShellPlanExecutor(policy)
+
+    plan = ActionPlan(
+        plan_id="test-plan",
+        actions=(
+            WriteFileAction(path="hello.py", content="def greet():\n    return 'hello'\n\nif __name__ == '__main__':\n    print(greet())\n"),
+            EditFileAction(path="hello.py", target="hello", replacement="world"),
+            ReadFileAction(path="hello.py", start_line=1, end_line=10),
+            SearchTextAction(query="world", path="."),
+            ListDirAction(path="."),
+            RunCommandAction(program="python", args=("hello.py",)),
+        ),
+    )
+    results = executor.execute_plan(plan)
+    assert len(results) == 6
+    assert all(r.exit_code == 0 for r in results)
+    assert "return 'world'" in results[2].stdout
+    assert "hello.py:2:" in results[3].stdout
+    assert "hello.py" in results[4].stdout
+    assert results[5].stdout.strip() == "world"

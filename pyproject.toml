@@ -1,0 +1,56 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "monoshell-harness"
+dynamic = ["version"]
+description = "A minimalist, secure-by-design single-tool coding agent harness."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Karim" }]
+keywords = ["agent", "coding-agent", "llm", "cli", "harness", "shellplan"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development",
+]
+requires-python = ">=3.10"
+dependencies = [
+    "prompt_toolkit>=3.0.43",
+    "rich>=13.7",
+]
+
+[project.urls]
+Homepage = "https://github.com/karimgamin2000-beep/MonoShell-harness"
+Repository = "https://github.com/karimgamin2000-beep/MonoShell-harness"
+Issues = "https://github.com/karimgamin2000-beep/MonoShell-harness/issues"
+
+[project.scripts]
+monoshell = "monoshell_harness.cli:main"
+msh = "monoshell_harness.cli:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.setuptools.dynamic]
+version = { attr = "monoshell_harness.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+monoshell_harness = ["prompt.md"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
