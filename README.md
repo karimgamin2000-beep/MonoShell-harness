@@ -72,13 +72,45 @@ See [docs/architecture.md](docs/architecture.md) and [docs/security.md](docs/sec
 
 ## Quickstart
 
-Requires **Python 3.10+** and [uv](https://docs.astral.sh/uv/).
+Requires **Python 3.10+**.
+
+### Try instantly (no permanent install, like `npx`)
+
+```bash
+uvx --from git+https://github.com/karimgamin2000-beep/MonoShell-harness monoshell
+```
+
+### Install globally (`monoshell` / `msh`)
+
+**macOS / Linux:**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.ps1 | iex
+```
+
+**Or directly with `uv` / `pip`:**
+
+```bash
+uv tool install git+https://github.com/karimgamin2000-beep/MonoShell-harness
+# or: pip install git+https://github.com/karimgamin2000-beep/MonoShell-harness
+```
+
+<details>
+<summary>Development install (from source)</summary>
 
 ```bash
 git clone https://github.com/karimgamin2000-beep/MonoShell-harness.git
 cd MonoShell-harness
 uv sync --extra dev
 ```
+
+</details>
 
 ### Interactive & Headless
 

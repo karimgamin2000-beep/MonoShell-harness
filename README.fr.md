@@ -43,10 +43,33 @@ Un agent d'IA est un logiciel capable d'interagir avec son environnement et d'ef
 
 ## Démarrage rapide
 
+Nécessite **Python 3.10+**.
+
+### Essayer instantanément (sans installation, façon `npx`)
+
 ```bash
-git clone https://github.com/karimgamin2000-beep/MonoShell-harness.git
-cd MonoShell-harness
-uv sync --extra dev
+uvx --from git+https://github.com/karimgamin2000-beep/MonoShell-harness monoshell
+```
+
+### Installer globalement (`monoshell` / `msh`)
+
+**macOS / Linux :**
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.sh | sh
+```
+
+**Windows (PowerShell) :**
+
+```powershell
+irm https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.ps1 | iex
+```
+
+**Ou directement via `uv` / `pip` :**
+
+```bash
+uv tool install git+https://github.com/karimgamin2000-beep/MonoShell-harness
+# ou : pip install git+https://github.com/karimgamin2000-beep/MonoShell-harness
 ```
 
 ```bash
