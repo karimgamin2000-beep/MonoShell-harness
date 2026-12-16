@@ -24,6 +24,7 @@ from .harness import HarnessConfig, MonoShellHarness
 from .providers.base import ProviderError, ToolCall
 from .providers.factory import DEFAULT_MODELS, create_provider, list_supported_providers
 from .session import SessionManager
+from .tui import DARK_THEME, THEMES, TuiTheme, render_welcome_screen
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -157,7 +158,12 @@ def _run_config_subcommand(args: argparse.Namespace, workspace: Path, console: C
     return 0
 
 
-def _handle_slash_command(cmd: str, harness: MonoShellHarness, console: Console) -> bool:
+def _handle_slash_command(
+    cmd: str,
+    harness: MonoShellHarness,
+    console: Console,
+    ui_state: dict[str, object] | None = None,
+) -> bool:
     """Handle interactive slash commands. Returns False if the user wants to exit."""
     parts = cmd.strip().split(maxsplit=1)
     verb = parts[0].lower()
@@ -167,9 +173,49 @@ def _handle_slash_command(cmd: str, harness: MonoShellHarness, console: Console)
         return False
     if verb == "/help":
         console.print(
-            "Commands: `/help`, `/model <name>`, `/provider <name>`, `/providers`, "
-            "`/sessions`, `/rewind <turn>`, `/export [path]`, `/cost`, `/meter`, "
-            "`/config`, `/clear`, `/exit`"
+            "Commands: `/help`, `/new`, `/theme [dark|light]`, `/model <name>`, "
+            "`/provider <name>`, `/providers`, `/sessions`, `/rewind <turn>`, "
+            "`/export [path]`, `/cost`, `/meter`, `/config`, `/clear`, `/exit`"
+        )
+        return True
+    if verb == "/new":
+        harness.clear_session()
+        harness.session = harness.session_manager.create_session(
+            provider=harness.provider.name,
+            model=harness.provider.model,
+        )
+        console.print(f"[green]Started new session '{harness.session.session_id}'.[/green]")
+        if ui_state is not None:
+            theme = ui_state.get("theme", DARK_THEME)
+            mode = str(ui_state.get("mode", "Build"))
+            if isinstance(theme, TuiTheme):
+                render_welcome_screen(
+                    console,
+                    workspace=harness.config.workspace_root,
+                    model=harness.provider.model,
+                    provider=harness.provider.name,
+                    mode=mode,
+                    theme=theme,
+                )
+        return True
+    if verb == "/theme":
+        if ui_state is None:
+            console.print("[dim]Theme switching is available in interactive mode.[/dim]")
+            return True
+        current_theme = ui_state.get("theme", DARK_THEME)
+        target_name = arg.lower() if arg else ("light" if isinstance(current_theme, TuiTheme) and current_theme.name == "dark" else "dark")
+        if target_name not in THEMES:
+            console.print(f"[yellow]Unknown theme '{target_name}'. Choose 'dark' or 'light'.[/yellow]")
+            return True
+        ui_state["theme"] = THEMES[target_name]
+        mode = str(ui_state.get("mode", "Build"))
+        render_welcome_screen(
+            console,
+            workspace=harness.config.workspace_root,
+            model=harness.provider.model,
+            provider=harness.provider.name,
+            mode=mode,
+            theme=THEMES[target_name],
         )
         return True
     if verb == "/meter":
@@ -255,29 +301,51 @@ def _handle_slash_command(cmd: str, harness: MonoShellHarness, console: Console)
 
 
 def run_interactive(harness: MonoShellHarness, console: Console) -> int:
-    console.print(
-        Panel.fit(
-            f"[bold cyan]MonoShell-harness[/bold cyan] v{__version__}\n"
-            f"Provider: [bold]{harness.provider.name}[/bold] | Model: [bold]{harness.provider.model}[/bold]\n"
-            f"Session: [bold]{harness.session.session_id}[/bold] | Workspace: {harness.config.workspace_root}\n"
-            "Type a task, or `/help` for commands.",
-            border_style="cyan",
-        )
+    ui_state: dict[str, object] = {"theme": DARK_THEME, "mode": "Build"}
+    render_welcome_screen(
+        console,
+        workspace=harness.config.workspace_root,
+        model=harness.provider.model,
+        provider=harness.provider.name,
+        mode=str(ui_state["mode"]),
+        theme=DARK_THEME,
     )
 
     prompt_fn = None
     if sys.stdin.isatty():
         try:
             from prompt_toolkit import PromptSession
+            from prompt_toolkit.formatted_text import HTML
+            from prompt_toolkit.key_binding import KeyBindings
 
-            session = PromptSession()
-            prompt_fn = lambda: session.prompt("monoshell> ")
+            kb = KeyBindings()
+
+            @kb.add("c-p")
+            def _show_commands(event: object) -> None:
+                _ = event
+                _handle_slash_command("/help", harness, console, ui_state=ui_state)
+
+            @kb.add("tab")
+            def _toggle_mode(event: object) -> None:
+                _ = event
+                ui_state["mode"] = "Plan" if ui_state["mode"] == "Build" else "Build"
+
+            def _toolbar() -> HTML:
+                mode = str(ui_state["mode"])
+                return HTML(
+                    f"<b>{mode}</b> · {harness.provider.model} · {harness.provider.name}"
+                    f"  |  <i>tab</i> mode · <i>ctrl+p</i> commands · <i>enter</i> send"
+                    f"  |  {harness.config.workspace_root}  v{__version__}"
+                )
+
+            session = PromptSession(key_bindings=kb, bottom_toolbar=_toolbar)
+            prompt_fn = lambda: session.prompt(HTML("<ansibrightblue><b>┃ &gt; </b></ansibrightblue>"))
         except (ImportError, OSError):
             prompt_fn = None
 
     while True:
         try:
-            user_input = prompt_fn() if prompt_fn else input("monoshell> ")
+            user_input = prompt_fn() if prompt_fn else input("┃ > ")
         except (EOFError, KeyboardInterrupt):
             console.print("\nBye.")
             return 0
@@ -286,12 +354,13 @@ def run_interactive(harness: MonoShellHarness, console: Console) -> int:
         if not text:
             continue
         if text.startswith("/"):
-            if not _handle_slash_command(text, harness, console):
+            if not _handle_slash_command(text, harness, console, ui_state=ui_state):
                 return 0
             continue
 
         try:
-            reply = harness.run_task(text)
+            with console.status("[bold cyan]MonoShell thinking...[/bold cyan]", spinner="dots"):
+                reply = harness.run_task(text)
             console.print(Markdown(reply))
         except ProviderError as exc:
             console.print(f"[red]Provider error:[/red] {exc}")

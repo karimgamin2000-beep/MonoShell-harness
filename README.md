@@ -1,5 +1,9 @@
 <div align="center">
-  <img src="docs/assets/readme-header.svg" alt="MonoShell-harness" width="640" />
+  <img src="docs/assets/readme-header.png" alt="MonoShell-harness" width="680" />
+
+  <p>
+    <b>English</b> · <a href="README.fr.md">Français</a>
+  </p>
 
   <p>
     <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" /></a>
@@ -16,6 +20,12 @@
 </div>
 
 ---
+
+## What Is MonoShell-harness?
+
+`MonoShell-harness` (`monoshell` / `msh`) is an AI agent harness where you work with an autonomous coding agent just like FreeHand — built around a clean, OpenCode-inspired terminal UI and a **zero-shell security boundary**.
+
+An AI agent is software capable of interacting with its environment and taking actions to achieve a defined goal. Its operation relies on a language model running in a real-time loop, with controlled access to tools, external services, and structured memory.
 
 ## Why MonoShell-harness?
 
