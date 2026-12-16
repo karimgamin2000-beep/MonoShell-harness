@@ -28,13 +28,14 @@ jobs:
           python -c "
           from pathlib import Path
           readme = Path('README.md').read_text(encoding='utf-8')
-          for marker in ['docs/assets/readme-header.svg', '## Why MonoShell-harness?', '## Architecture Overview', '## Quickstart', '## Documentation', '## License']:
+          for marker in ['docs/assets/readme-header.png', '## What Is MonoShell-harness?', '## Why MonoShell-harness?', '## Architecture Overview', '## Quickstart', '## Documentation', '## License']:
               assert marker in readme, f'Missing README section/marker: {marker}'
           required_docs = [
+              'README.fr.md',
               'CHANGELOG.md',
               'CONTRIBUTING.md',
               'SECURITY.md',
-              'docs/assets/readme-header.svg',
+              'docs/assets/readme-header.png',
               'docs/usage.md',
               'docs/security.md',
               'docs/config.md',
