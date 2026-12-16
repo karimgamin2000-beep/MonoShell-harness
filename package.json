@@ -1,0 +1,24 @@
+{
+  "name": "monoshell-harness",
+  "version": "0.1.0",
+  "description": "Minimalist, secure-by-design single-tool coding agent harness (npx launcher for Python MonoShell-harness).",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/karimgamin2000-beep/MonoShell-harness.git"
+  },
+  "bin": {
+    "monoshell": "./bin/monoshell.js",
+    "msh": "./bin/monoshell.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "pyproject.toml",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

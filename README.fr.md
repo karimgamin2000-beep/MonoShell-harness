@@ -43,33 +43,39 @@ Un agent d'IA est un logiciel capable d'interagir avec son environnement et d'ef
 
 ## Démarrage rapide
 
-Nécessite **Python 3.10+**.
+Nécessite **Node.js 18+** (ou **Python 3.10+** / [uv](https://docs.astral.sh/uv/)).
 
-### Essayer instantanément (sans installation, façon `npx`)
-
-```bash
-uvx --from git+https://github.com/karimgamin2000-beep/MonoShell-harness monoshell
-```
-
-### Installer globalement (`monoshell` / `msh`)
-
-**macOS / Linux :**
+### Lancer instantanément avec `npx` (recommandé)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.sh | sh
+npx github:karimgamin2000-beep/MonoShell-harness
 ```
 
-**Windows (PowerShell) :**
+Avec des options (ex. mode headless `-p`) :
 
-```powershell
-irm https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.ps1 | iex
+```bash
+npx github:karimgamin2000-beep/MonoShell-harness -p "Résume ce dépôt"
 ```
 
-**Ou directement via `uv` / `pip` :**
+### Ou installer globalement (`monoshell` / `msh`)
+
+**Via `uv` / `pip` :**
 
 ```bash
 uv tool install git+https://github.com/karimgamin2000-beep/MonoShell-harness
 # ou : pip install git+https://github.com/karimgamin2000-beep/MonoShell-harness
+```
+
+**Ou via script en 1 ligne :**
+
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.ps1 | iex
 ```
 
 ```bash

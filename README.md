@@ -72,33 +72,39 @@ See [docs/architecture.md](docs/architecture.md) and [docs/security.md](docs/sec
 
 ## Quickstart
 
-Requires **Python 3.10+**.
+Requires **Node.js 18+** (or **Python 3.10+** / [uv](https://docs.astral.sh/uv/)).
 
-### Try instantly (no permanent install, like `npx`)
-
-```bash
-uvx --from git+https://github.com/karimgamin2000-beep/MonoShell-harness monoshell
-```
-
-### Install globally (`monoshell` / `msh`)
-
-**macOS / Linux:**
+### Run instantly with `npx` (recommended)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.sh | sh
+npx github:karimgamin2000-beep/MonoShell-harness
 ```
 
-**Windows (PowerShell):**
+Pass any flag directly (e.g. headless mode or custom provider):
 
-```powershell
-irm https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.ps1 | iex
+```bash
+npx github:karimgamin2000-beep/MonoShell-harness -p "Summarize this repository"
 ```
 
-**Or directly with `uv` / `pip`:**
+### Or install globally (`monoshell` / `msh`)
+
+**Via `uv` / `pip`:**
 
 ```bash
 uv tool install git+https://github.com/karimgamin2000-beep/MonoShell-harness
 # or: pip install git+https://github.com/karimgamin2000-beep/MonoShell-harness
+```
+
+**Or one-line installer:**
+
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.sh | sh
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/karimgamin2000-beep/MonoShell-harness/main/install.ps1 | iex
 ```
 
 <details>
