@@ -45,7 +45,15 @@ Un agent d'IA est un logiciel capable d'interagir avec son environnement et d'ef
 
 Nécessite **Node.js 18+** (ou **Python 3.10+** / [uv](https://docs.astral.sh/uv/)).
 
-### Lancer instantanément avec `npx` (recommandé)
+### Installer la compétence (`skills.sh`) ou lancer directement avec `npx`
+
+**Installer la skill dans ton agent IA (Antigravity, Claude Code, Codex, Cursor) :**
+
+```bash
+npx skills add karimgamin2000-beep/MonoShell-harness
+```
+
+**Lancer la CLI directement avec `npx` (sans installation préalable) :**
 
 ```bash
 npx github:karimgamin2000-beep/MonoShell-harness

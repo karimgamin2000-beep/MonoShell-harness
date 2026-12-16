@@ -74,7 +74,15 @@ See [docs/architecture.md](docs/architecture.md) and [docs/security.md](docs/sec
 
 Requires **Node.js 18+** (or **Python 3.10+** / [uv](https://docs.astral.sh/uv/)).
 
-### Run instantly with `npx` (recommended)
+### Install the agent skill (`skills.sh`) or run directly with `npx`
+
+**Install the skill into your AI coding agent (Antigravity, Claude Code, Codex, Cursor):**
+
+```bash
+npx skills add karimgamin2000-beep/MonoShell-harness
+```
+
+**Run the CLI directly with `npx` (no permanent install):**
 
 ```bash
 npx github:karimgamin2000-beep/MonoShell-harness
