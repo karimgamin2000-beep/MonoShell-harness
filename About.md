@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-14
+updated: 2026-12-16
 ---
 
 # MonoShell-harness
@@ -13,7 +13,8 @@ Minimalist, autonomous, single-tool coding agent harness built in Python, native
 - **Package / CLI**: `monoshell-harness` (`monoshell` / `msh`)
 - **Stack**: Python 3.10+, `rich`, `prompt_toolkit`, stdlib HTTP (`urllib.request`) for zero-bloat provider adapters
 - **Providers (v1)**: OpenAI-compatible (OpenAI, OpenRouter, Groq, Ollama, LiteLLM), Google Gemini, Anthropic
-- **Scope v1**: Complete CLI core (agent loop, single typed `monoshell` tool, self-editable transcript memory, turn meter, interactive & headless `-p` modes)
+- **Strategic role**: Personal fallback/backup agent harness in case main coding-agent providers or keys get cut off — minimalist rules + multi-provider fallback (including local Ollama) + future integration with an optimized Second Brain (BrainIA).
+- **Scope v1**: Complete CLI core (agent loop, OpenCode-style TUI `MONOSHELL`, single typed `monoshell` tool, self-editable transcript memory, persistent sessions & `/rewind`, HTML export, turn meter, interactive & headless `-p` modes)
 - **Scope v2 (planned)**: Local Web UI (`monoshell web`) and Desktop app
 
 ## Decisions
@@ -22,3 +23,4 @@ Minimalist, autonomous, single-tool coding agent harness built in Python, native
 - **2026-12-14 — Secure-by-design single tool (`ShellPlan`)**: Instead of FreeHand's raw `bash -c` execution, `MonoShell-harness` exposes a single `monoshell` tool accepting a typed `ActionPlan` enforced by `CapabilityPolicy` and `ParseGapGuard` (`shell=False`, workspace-confined, sensitive-file blocking). *Rejected*: raw `subprocess(..., shell=True)` (violates security guardrails and fails on native Windows without WSL).
 - **2026-12-14 — Zero-SDK HTTP adapters**: Built OpenAI-compatible, Gemini, and Anthropic adapters on Python stdlib (`urllib.request`) so installation stays fast and dependency-light. *Rejected*: bundling heavy provider SDKs in v1.
 - **2026-12-14 — v1 CLI-first**: Focused v1 on a rock-solid, tested CLI and core loop before adding Web UI and Electron desktop in v2.
+- **2026-12-16 — Personal fallback harness & Second Brain pairing**: Positioned `MonoShell-harness` as Karim's resilient backup harness (provider-agnostic, Ollama-ready, zero vendor lock-in) designed to pair cleanly with an optimized Second Brain (lightweight rules + BrainIA context).
