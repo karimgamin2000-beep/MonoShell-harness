@@ -342,8 +342,7 @@ class CapabilityPolicy:
                 flag = arg.split("=", 1)[0]
                 if (
                     flag in {"-C", "-c", "--git-dir", "--work-tree", "--config-env", "--exec-path"}
-                    or arg.startswith("-C")
-                    or arg.startswith("-c")
+                    or arg.startswith(("-C", "-c"))
                 ):
                     raise PolicyViolationError(
                         f"Git override flag {arg!r} is forbidden in run_command",
