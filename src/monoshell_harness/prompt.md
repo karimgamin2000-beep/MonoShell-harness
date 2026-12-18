@@ -7,7 +7,7 @@ Tool: `monoshell` (accepts an `actions` list of typed actions executed with `she
 - `edit_file(path, target, replacement)`
 - `search_text(query, path, case_sensitive, max_matches)`
 - `git_status(short)` / `git_diff(path, staged)`
-- `run_command(program, args, timeout_seconds)` (allowlisted: `python`, `pytest`, `uv`, `git`, `ruff`, `node`, `npm`, `npx`, `pip`)
+- `run_command(program, args, timeout_seconds)` (disabled by default; only runs programs explicitly allowlisted by the host `CapabilityPolicy`)
 
 Self-managed memory: your editable transcript is stored at `{transcript_path}`. The harness writes it after every turn. You may read or edit `{transcript_path}` with `monoshell` to prune, summarize, or reorganize your history; if modified, your version is sent on the next turn.
 

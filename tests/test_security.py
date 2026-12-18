@@ -49,13 +49,81 @@ def test_capability_policy_blocks_disallowed_programs_and_parsegap_args(tmp_path
         policy.authorize_and_compile(RunCommandAction(program="bash", args=("-c", "ls")))
     assert exc_info.value.vector == "program_not_allowed"
 
+    # By default, unconfined interpreters (python, node, git, etc.) are blocked to preserve workspace confinement
+    for interpreter in ("python", "node", "git", "pytest", "npm", "npx", "pip", "uv"):
+        with pytest.raises(PolicyViolationError) as exc_interp:
+            policy.authorize_and_compile(RunCommandAction(program=interpreter, args=("--version",)))
+        assert exc_interp.value.vector == "unconfined_interpreter_blocked"
+
+    # Adding an interpreter to allowed_programs without allow_unconfined_commands=True still blocks it
+    partial_policy = CapabilityPolicy(tmp_path, allowed_programs=frozenset({"python", "node", "git"}))
+    with pytest.raises(PolicyViolationError) as exc_partial:
+        partial_policy.authorize_and_compile(RunCommandAction(program="python", args=("hello.py",)))
+    assert exc_partial.value.vector == "unconfined_interpreter_blocked"
+
+    # When explicitly opted in, ParseGap injection in args is still blocked
+    opt_in_policy = CapabilityPolicy(
+        tmp_path,
+        allowed_programs=frozenset({"python"}),
+        allow_unconfined_commands=True,
+    )
     with pytest.raises(PolicyViolationError) as exc_info2:
-        policy.authorize_and_compile(RunCommandAction(program="python", args=("$(whoami)",)))
+        opt_in_policy.authorize_and_compile(RunCommandAction(program="python", args=("$(whoami)",)))
     assert exc_info2.value.vector == "command_substitution"
 
 
+def test_run_command_opt_in_blocks_inline_exec_sensitive_and_escape_args(tmp_path) -> None:
+    (tmp_path / ".env").write_text("SECRET=123", encoding="utf-8")
+    outside_file = tmp_path.parent / "outside_secret.txt"
+    outside_file.write_text("TOP_SECRET", encoding="utf-8")
+    symlink_escape = tmp_path / "escape.py"
+    symlink_escape.symlink_to(outside_file)
+
+    policy = CapabilityPolicy(
+        tmp_path,
+        allowed_programs=frozenset({"python", "node", "git"}),
+        allow_unconfined_commands=True,
+    )
+
+    with pytest.raises(PolicyViolationError) as exc_py_c:
+        policy.authorize_and_compile(RunCommandAction(program="python", args=("-c", "print(1)")))
+    assert exc_py_c.value.vector == "inline_code_execution"
+
+    with pytest.raises(PolicyViolationError) as exc_node_e:
+        policy.authorize_and_compile(RunCommandAction(program="node", args=("-e", "console.log(1)")))
+    assert exc_node_e.value.vector == "inline_code_execution"
+
+    with pytest.raises(PolicyViolationError) as exc_env:
+        policy.authorize_and_compile(RunCommandAction(program="python", args=(".env",)))
+    assert exc_env.value.vector == "sensitive_path_access"
+
+    with pytest.raises(PolicyViolationError) as exc_env_flag:
+        policy.authorize_and_compile(RunCommandAction(program="python", args=("--config=.env",)))
+    assert exc_env_flag.value.vector == "sensitive_path_access"
+
+    with pytest.raises(PolicyViolationError) as exc_abs:
+        policy.authorize_and_compile(RunCommandAction(program="python", args=("/etc/passwd",)))
+    assert exc_abs.value.vector == "absolute_path_escape"
+
+    with pytest.raises(PolicyViolationError) as exc_sym:
+        policy.authorize_and_compile(RunCommandAction(program="python", args=("escape.py",)))
+    assert exc_sym.value.vector == "symlink_escape"
+
+    with pytest.raises(PolicyViolationError) as exc_git_c:
+        policy.authorize_and_compile(RunCommandAction(program="git", args=("-C", "/tmp", "status")))
+    assert exc_git_c.value.vector == "dangerous_flag_exec"
+
+    with pytest.raises(PolicyViolationError) as exc_git_cfg:
+        policy.authorize_and_compile(RunCommandAction(program="git", args=("config", "--list")))
+    assert exc_git_cfg.value.vector == "sensitive_path_access"
+
+
 def test_executor_write_edit_read_search_and_run_python(tmp_path) -> None:
-    policy = CapabilityPolicy(tmp_path)
+    policy = CapabilityPolicy(
+        tmp_path,
+        allowed_programs=frozenset({"python"}),
+        allow_unconfined_commands=True,
+    )
     executor = ShellPlanExecutor(policy)
 
     plan = ActionPlan(
@@ -102,10 +170,15 @@ def test_output_truncation_helper_and_executor(tmp_path) -> None:
 
 
 def test_windows_and_posix_path_traversal_blocked(tmp_path) -> None:
-    policy = CapabilityPolicy(tmp_path)
+    policy = CapabilityPolicy(
+        tmp_path,
+        allowed_programs=frozenset({"python"}),
+        allow_unconfined_commands=True,
+    )
     for bad_path in ["C:relative.py", "..\\secret.txt", "sub\\..\\..\\outside.txt"]:
         with pytest.raises(PolicyViolationError):
             policy.validate_path(bad_path, must_exist=False)
 
     with pytest.raises(PolicyViolationError):
         policy.authorize_and_compile(RunCommandAction(program="python", args=("..\\evil.py",)))
+
