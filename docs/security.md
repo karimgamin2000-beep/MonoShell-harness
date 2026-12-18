@@ -60,10 +60,11 @@ Defined in `src/monoshell_harness/security/policy.py`:
   - `*id_rsa*`, `*id_ed25519*`
   - `.git/config`, `.git/credentials`
 
-#### Allowlisted Binaries (`DEFAULT_ALLOWED_PROGRAMS`)
-`run_command` only permits an explicit allowlist of dev binaries:
-`python`, `pytest`, `uv`, `git`, `ruff`, `node`, `npm`, `npx`, `pip`.
+#### Allowlisted Binaries (`DEFAULT_ALLOWED_PROGRAMS` & `allow_unconfined_commands`)
+`run_command` is **disabled by default** (`DEFAULT_ALLOWED_PROGRAMS = frozenset()`) because general-purpose interpreters and VCS tools (`python`, `node`, `git`, `pytest`, `uv`, `npm`, `npx`, `pip`) can otherwise perform arbitrary filesystem I/O outside `workspace_root` or read denied files like `.env`.
 
+- Host applications running inside an external OS/container sandbox can explicitly opt in by passing both `allowed_programs=...` and `allow_unconfined_commands=True` to `CapabilityPolicy`.
+- Even when opted in, every `run_command` argument is checked against `ParseGapGuard`, parent traversal (`..`), absolute/drive-relative paths (`absolute_path_escape`), symlink escapes (`symlink_escape`), sensitive-file patterns (`sensitive_path_access`), and inline-execution/override flags (`python -c`, `node -e/--eval/-p/-r`, `git -C/-c/--git-dir/--work-tree/config`).
 - `python` resolves to `sys.executable` and `pytest` resolves to `(sys.executable, "-m", "pytest", ...)` for reliable virtual-environment execution across Windows, macOS, and Linux.
 - Flag injection is blocked in search queries and `git diff` paths (`_validate_flag_safe`).
 

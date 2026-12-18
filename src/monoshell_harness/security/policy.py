@@ -36,16 +36,23 @@ _PARSEGAP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("shell_invocation", re.compile(r"\b(?:bash|sh|zsh|dash|powershell|pwsh|cmd(?:\.exe)?)\b")),
 )
 
-DEFAULT_ALLOWED_PROGRAMS: frozenset[str] = frozenset({
+# Secure-by-default: no external programs/interpreters are allowed in RunCommandAction
+# unless explicitly opted into by the host application.
+DEFAULT_ALLOWED_PROGRAMS: frozenset[str] = frozenset()
+
+# Interpreters, package managers, and VCS binaries capable of arbitrary file I/O
+# outside workspace_root or reading denied files (e.g. .env) unless externally sandboxed.
+UNCONFINED_INTERPRETER_PROGRAMS: frozenset[str] = frozenset({
     "python",
+    "python3",
     "pytest",
     "uv",
     "git",
-    "ruff",
     "node",
     "npm",
     "npx",
     "pip",
+    "pip3",
 })
 
 
@@ -102,6 +109,8 @@ class CapabilityPolicy:
         allowed_actions: frozenset[ActionType] | None = None,
         allowed_programs: frozenset[str] = DEFAULT_ALLOWED_PROGRAMS,
         denied_path_patterns: tuple[str, ...] = DEFAULT_DENIED_PATTERNS,
+        *,
+        allow_unconfined_commands: bool = False,
     ) -> None:
         self.workspace_root = Path(workspace_root).resolve()
         if not self.workspace_root.exists() or not self.workspace_root.is_dir():
@@ -109,6 +118,7 @@ class CapabilityPolicy:
         self.allowed_actions = allowed_actions if allowed_actions is not None else frozenset(ActionType)
         self.allowed_programs = allowed_programs
         self.denied_path_patterns = denied_path_patterns
+        self.allow_unconfined_commands = allow_unconfined_commands
 
     def validate_path(self, rel_path: str, *, must_exist: bool = True) -> Path:
         """Confine a path strictly inside workspace_root and block sensitive files."""
@@ -228,18 +238,21 @@ class CapabilityPolicy:
 
         if isinstance(action, RunCommandAction):
             prog = action.program.strip()
+            if prog in UNCONFINED_INTERPRETER_PROGRAMS and not self.allow_unconfined_commands:
+                raise PolicyViolationError(
+                    f"Program {prog!r} is an unconfined interpreter/tool that can bypass workspace "
+                    "confinement and sensitive-file protections. Pass allow_unconfined_commands=True "
+                    "and include it in allowed_programs only inside an externally sandboxed environment.",
+                    vector="unconfined_interpreter_blocked",
+                )
             if prog not in self.allowed_programs:
                 raise PolicyViolationError(
                     f"Program {prog!r} is not in allowed_programs: {sorted(self.allowed_programs)}",
                     vector="program_not_allowed",
                 )
+            self._validate_program_args(prog, action.args)
             for arg in action.args:
-                ParseGapGuard.validate_arg(arg)
-                if ".." in Path(arg).parts or ".." in PureWindowsPath(arg).parts:
-                    raise PolicyViolationError(
-                        f"Parent traversal '..' forbidden in argument: {arg}",
-                        vector="path_traversal",
-                    )
+                self._validate_command_arg(arg)
             if prog == "python":
                 return (sys.executable, *action.args)
             if prog == "pytest":
@@ -247,3 +260,98 @@ class CapabilityPolicy:
             return (prog, *action.args)
 
         raise PolicyViolationError(f"Unsupported action: {type(action).__name__}", vector="unsupported_action")
+
+    def _matches_denied_pattern(self, rel_posix: str, name: str) -> bool:
+        for pattern in self.denied_path_patterns:
+            if fnmatch.fnmatch(rel_posix, pattern) or fnmatch.fnmatch(name, pattern):
+                return True
+        return False
+
+    def _validate_command_arg(self, arg: str) -> None:
+        """Validate a RunCommandAction argument against ParseGap, escapes, and sensitive paths."""
+        ParseGapGuard.validate_arg(arg)
+        candidates = [arg]
+        if "=" in arg:
+            _, rhs = arg.split("=", 1)
+            if rhs:
+                candidates.append(rhs)
+
+        for token in candidates:
+            path_obj = Path(token)
+            win_obj = PureWindowsPath(token)
+            if ".." in path_obj.parts or ".." in win_obj.parts:
+                raise PolicyViolationError(
+                    f"Parent traversal '..' forbidden in argument: {arg}",
+                    vector="path_traversal",
+                )
+            if path_obj.is_absolute() or path_obj.drive or win_obj.is_absolute() or win_obj.drive:
+                raise PolicyViolationError(
+                    f"Absolute paths are forbidden in command arguments: {arg}",
+                    vector="absolute_path_escape",
+                )
+
+            norm_posix = token.replace("\\", "/")
+            while norm_posix.startswith("./"):
+                norm_posix = norm_posix[2:]
+            basename = PureWindowsPath(token).name or path_obj.name
+            if self._matches_denied_pattern(norm_posix, basename):
+                raise PolicyViolationError(
+                    f"Access to sensitive path is forbidden in command argument: {arg}",
+                    vector="sensitive_path_access",
+                )
+
+            if not token.startswith("-"):
+                candidate_path = self.workspace_root / token
+                if candidate_path.is_symlink() or candidate_path.exists():
+                    resolved = candidate_path.resolve()
+                    try:
+                        rel_resolved = resolved.relative_to(self.workspace_root)
+                    except ValueError as exc:
+                        raise PolicyViolationError(
+                            f"Command argument escapes workspace root (symlink): {arg}",
+                            vector="symlink_escape",
+                        ) from exc
+                    if self._matches_denied_pattern(rel_resolved.as_posix(), resolved.name):
+                        raise PolicyViolationError(
+                            f"Access to sensitive path is forbidden in command argument: {arg}",
+                            vector="sensitive_path_access",
+                        )
+
+    @staticmethod
+    def _validate_program_args(prog: str, args: tuple[str, ...]) -> None:
+        """Block inline code-execution and confinement-bypass flags per program."""
+        if prog in {"python", "python3"}:
+            for arg in args:
+                if arg in {"-c", "--command"} or (
+                    arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]
+                ):
+                    raise PolicyViolationError(
+                        f"Inline code execution flag {arg!r} is forbidden for {prog}",
+                        vector="inline_code_execution",
+                    )
+        elif prog == "node":
+            for arg in args:
+                flag = arg.split("=", 1)[0]
+                if flag in {"-e", "--eval", "-p", "--print", "-r", "--require", "--import"}:
+                    raise PolicyViolationError(
+                        f"Inline code/module execution flag {arg!r} is forbidden for node",
+                        vector="inline_code_execution",
+                    )
+        elif prog == "git":
+            for idx, arg in enumerate(args):
+                flag = arg.split("=", 1)[0]
+                if (
+                    flag in {"-C", "-c", "--git-dir", "--work-tree", "--config-env", "--exec-path"}
+                    or arg.startswith("-C")
+                    or arg.startswith("-c")
+                ):
+                    raise PolicyViolationError(
+                        f"Git override flag {arg!r} is forbidden in run_command",
+                        vector="dangerous_flag_exec",
+                    )
+                if idx == 0 and arg == "config":
+                    raise PolicyViolationError(
+                        "Direct 'git config' access is forbidden in run_command",
+                        vector="sensitive_path_access",
+                    )
+
