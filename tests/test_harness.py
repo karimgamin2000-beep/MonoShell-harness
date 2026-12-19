@@ -153,3 +153,47 @@ def test_harness_session_rewind_export_and_compaction(tmp_path) -> None:
     loaded_count = harness2.load_session("work-1")
     assert loaded_count == msg_count
     assert harness2.compact_history(keep_recent=2) <= loaded_count
+
+
+def test_harness_interrupt_preserves_session_and_rewind(tmp_path) -> None:
+    import pytest
+
+    from monoshell_harness.providers.base import ProviderError
+
+    class InterruptingProvider(LLMProvider):
+        name = "fake"
+        model = "fake-1"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, system_prompt: str, messages: list[Message]) -> ProviderResponse:
+            self.calls += 1
+            if self.calls == 1:
+                return ProviderResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="c1",
+                            name="monoshell",
+                            arguments={"actions": [{"type": "write_file", "path": "a.txt", "content": "dirty"}]},
+                        )
+                    ],
+                )
+            raise ProviderError("Network dropped")
+
+    (tmp_path / "a.txt").write_text("clean", encoding="utf-8")
+    harness = MonoShellHarness(
+        provider=InterruptingProvider(),
+        config=HarnessConfig(workspace_root=tmp_path, session_id="int-1"),
+    )
+
+    with pytest.raises(ProviderError):
+        harness.run_task("Modify a.txt")
+
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "dirty"
+    assert len(harness.session.turns) == 1
+    assert all(not (m.role == "assistant" and m.tool_calls and m is harness.messages[-1]) for m in harness.messages)
+
+    harness.rewind(0, restore_files=True)
+    assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "clean"

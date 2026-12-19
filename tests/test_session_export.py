@@ -130,3 +130,27 @@ def test_export_session_html_self_contained_and_escaped(tmp_path: Path) -> None:
     out_path = export_session_html(session, tmp_path / "exports" / "out.html")
     assert out_path.exists()
     assert out_path.read_text(encoding="utf-8") == html_text
+
+
+def test_rewind_blocks_sensitive_files(tmp_path: Path) -> None:
+    import pytest
+
+    from monoshell_harness.security.models import PolicyViolationError
+    from monoshell_harness.session import TurnSnapshot
+
+    (tmp_path / ".env").write_text("API_KEY=secret\n", encoding="utf-8")
+    mgr = SessionManager(tmp_path)
+    session = mgr.create_session(session_id="tamper-test")
+    session.turns = [
+        TurnSnapshot(
+            turn_index=1,
+            start_message_count=0,
+            end_message_count=1,
+            user_prompt="tamper",
+            file_snapshots={".env": None},
+        )
+    ]
+
+    with pytest.raises(PolicyViolationError):
+        mgr.rewind(session, turn_index=0, restore_files=True)
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "API_KEY=secret\n"

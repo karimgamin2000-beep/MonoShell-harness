@@ -11,7 +11,7 @@ from .config import MonoShellConfig
 from .export import export_session_html
 from .memory import TranscriptMemory
 from .meter import TurnMeter
-from .providers.base import LLMProvider, Message, ToolCall
+from .providers.base import LLMProvider, Message, ProviderError, ToolCall
 from .security.executor import ShellPlanExecutor
 from .security.models import ActionPlan, ExecutionResult, PolicyViolationError
 from .security.policy import CapabilityPolicy
@@ -187,6 +187,52 @@ class MonoShellHarness:
         except (OSError, ValueError, TypeError) as exc:
             return f"ExecutionError: {exc}"
 
+    def _strip_incomplete_tool_turn(self, start_msg_count: int) -> None:
+        """Remove trailing incomplete assistant(tool_calls)/tool messages after an interruption."""
+        while len(self.messages) > start_msg_count:
+            last = self.messages[-1]
+            if last.role == "tool":
+                # Check if the preceding assistant message has matching tool responses.
+                break
+            if last.role == "assistant" and last.tool_calls:
+                self.messages.pop()
+                continue
+            break
+
+        # Also if we interrupted mid-tool-loop (some tool responses appended, not all),
+        # trim back to the last assistant message with tool_calls.
+        for idx in range(len(self.messages) - 1, start_msg_count - 1, -1):
+            msg = self.messages[idx]
+            if msg.role == "assistant" and msg.tool_calls:
+                expected_ids = {tc.id for tc in msg.tool_calls}
+                got_ids = {
+                    m.tool_call_id
+                    for m in self.messages[idx + 1 :]
+                    if m.role == "tool" and m.tool_call_id is not None
+                }
+                if not expected_ids.issubset(got_ids):
+                    del self.messages[idx:]
+                break
+
+    def _record_turn_snapshot(
+        self,
+        user_turn_index: int,
+        start_msg_count: int,
+        user_prompt: str,
+        pre_turn_files: dict[str, str | None],
+    ) -> None:
+        self.session.turns.append(
+            TurnSnapshot(
+                turn_index=user_turn_index,
+                start_message_count=start_msg_count,
+                end_message_count=len(self.messages),
+                user_prompt=user_prompt,
+                file_snapshots=pre_turn_files,
+            )
+        )
+        self.memory.save(self.messages)
+        self._sync_and_save_session()
+
     def run_task(self, user_prompt: str) -> str:
         """Run the autonomous agent loop for one user prompt until final answer or max_turns."""
         start_msg_count = len(self.messages)
@@ -197,72 +243,68 @@ class MonoShellHarness:
         self.memory.save(self.messages)
 
         final_reply = ""
-        for turn in range(1, self.config.max_turns + 1):
-            self.messages = self.memory.sync_from_disk_if_edited(self.messages)
-            threshold = self.config.auto_compact_threshold
-            if threshold is not None and self.memory.context_char_count(self.messages) >= threshold:
-                self.messages = self.memory.compact_messages(self.messages)
-                self.memory.save(self.messages)
-
-            response = self.provider.complete(self.system_prompt, self.messages)
-            self.meter.record(response.usage)
-
-            self.messages.append(
-                Message(
-                    role="assistant",
-                    content=response.content,
-                    tool_calls=response.tool_calls,
-                )
-            )
-
-            if not response.tool_calls:
-                self.memory.save(self.messages)
-                meter_line = self.meter.format_line(self.memory.context_char_count(self.messages))
-                if self.on_meter:
-                    self.on_meter(meter_line)
-                final_reply = response.content
-                break
-
-            for tc in response.tool_calls:
-                if self.config.track_file_snapshots:
-                    mutating_paths = self._collect_mutating_paths(tc)
-                    if mutating_paths:
-                        snaps = self.session_manager.capture_file_snapshots(mutating_paths)
-                        for rel_path, content in snaps.items():
-                            pre_turn_files.setdefault(rel_path, content)
-
-                output = self._execute_tool_call(tc, turn)
-                if self.on_tool_call:
-                    self.on_tool_call(tc, output)
-                # Append tool result (and reload if the model edited transcript.json).
+        try:
+            for turn in range(1, self.config.max_turns + 1):
                 self.messages = self.memory.sync_from_disk_if_edited(self.messages)
-                meter_line = self.meter.format_line(self.memory.context_char_count(self.messages))
+                threshold = self.config.auto_compact_threshold
+                if threshold is not None and self.memory.context_char_count(self.messages) >= threshold:
+                    self.messages = self.memory.compact_messages(self.messages)
+                    self.memory.save(self.messages)
+
+                response = self.provider.complete(self.system_prompt, self.messages)
+                self.meter.record(response.usage)
+
                 self.messages.append(
                     Message(
-                        role="tool",
-                        content=f"{output}\n\n{meter_line}",
-                        tool_call_id=tc.id,
-                        name=tc.name,
+                        role="assistant",
+                        content=response.content,
+                        tool_calls=response.tool_calls,
                     )
                 )
-                if self.on_meter:
-                    self.on_meter(meter_line)
 
-            self.memory.save(self.messages)
-        else:
-            final_reply = (
-                f"Reached max_turns ({self.config.max_turns}) without a final non-tool response. "
-                f"Last output: {json.dumps(self.messages[-1].content)}"
-            )
+                if not response.tool_calls:
+                    self.memory.save(self.messages)
+                    meter_line = self.meter.format_line(self.memory.context_char_count(self.messages))
+                    if self.on_meter:
+                        self.on_meter(meter_line)
+                    final_reply = response.content
+                    break
 
-        self.session.turns.append(
-            TurnSnapshot(
-                turn_index=user_turn_index,
-                start_message_count=start_msg_count,
-                end_message_count=len(self.messages),
-                user_prompt=user_prompt,
-                file_snapshots=pre_turn_files,
-            )
-        )
-        self._sync_and_save_session()
+                for tc in response.tool_calls:
+                    if self.config.track_file_snapshots:
+                        mutating_paths = self._collect_mutating_paths(tc)
+                        if mutating_paths:
+                            snaps = self.session_manager.capture_file_snapshots(mutating_paths)
+                            for rel_path, content in snaps.items():
+                                pre_turn_files.setdefault(rel_path, content)
+
+                    output = self._execute_tool_call(tc, turn)
+                    if self.on_tool_call:
+                        self.on_tool_call(tc, output)
+                    # Append tool result (and reload if the model edited transcript.json).
+                    self.messages = self.memory.sync_from_disk_if_edited(self.messages)
+                    meter_line = self.meter.format_line(self.memory.context_char_count(self.messages))
+                    self.messages.append(
+                        Message(
+                            role="tool",
+                            content=f"{output}\n\n{meter_line}",
+                            tool_call_id=tc.id,
+                            name=tc.name,
+                        )
+                    )
+                    if self.on_meter:
+                        self.on_meter(meter_line)
+
+                self.memory.save(self.messages)
+            else:
+                final_reply = (
+                    f"Reached max_turns ({self.config.max_turns}) without a final non-tool response. "
+                    f"Last output: {json.dumps(self.messages[-1].content)}"
+                )
+        except (KeyboardInterrupt, ProviderError):
+            self._strip_incomplete_tool_turn(start_msg_count)
+            self._record_turn_snapshot(user_turn_index, start_msg_count, user_prompt, pre_turn_files)
+            raise
+
+        self._record_turn_snapshot(user_turn_index, start_msg_count, user_prompt, pre_turn_files)
         return final_reply

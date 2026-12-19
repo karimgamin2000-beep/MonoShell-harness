@@ -5,7 +5,7 @@ from __future__ import annotations
 import fnmatch
 import re
 import sys
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .models import (
     ActionType,
@@ -99,8 +99,13 @@ class CapabilityPolicy:
         "*.key",
         "*id_rsa*",
         "*id_ed25519*",
-        ".git/config",
-        ".git/credentials",
+        ".git",
+        ".git/*",
+        ".git/**",
+        ".monoshell/sessions",
+        ".monoshell/sessions/*",
+        ".monoshell/sessions/**",
+        ".monoshell/config.json",
     )
 
     def __init__(
@@ -221,13 +226,31 @@ class CapabilityPolicy:
             return ("builtin:search_text", str(resolved), action.query)
 
         if isinstance(action, GitStatusAction):
-            argv = ["git", "status"]
+            argv = [
+                "git",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=",
+                "-c",
+                "diff.external=",
+                "status",
+            ]
             if action.short:
                 argv.append("--short")
             return tuple(argv)
 
         if isinstance(action, GitDiffAction):
-            argv = ["git", "diff"]
+            argv = [
+                "git",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=",
+                "-c",
+                "diff.external=",
+                "diff",
+            ]
             if action.staged:
                 argv.append("--staged")
             if action.path is not None:
@@ -262,6 +285,11 @@ class CapabilityPolicy:
         raise PolicyViolationError(f"Unsupported action: {type(action).__name__}", vector="unsupported_action")
 
     def _matches_denied_pattern(self, rel_posix: str, name: str) -> bool:
+        parts = PurePosixPath(rel_posix).parts
+        if ".git" in parts:
+            return True
+        if len(parts) >= 2 and parts[0] == ".monoshell" and parts[1] in {"sessions", "config.json"}:
+            return True
         for pattern in self.denied_path_patterns:
             if fnmatch.fnmatch(rel_posix, pattern) or fnmatch.fnmatch(name, pattern):
                 return True
@@ -284,7 +312,13 @@ class CapabilityPolicy:
                     f"Parent traversal '..' forbidden in argument: {arg}",
                     vector="path_traversal",
                 )
-            if path_obj.is_absolute() or path_obj.drive or win_obj.is_absolute() or win_obj.drive:
+            if (
+                path_obj.is_absolute()
+                or path_obj.drive
+                or win_obj.is_absolute()
+                or win_obj.drive
+                or PurePosixPath(token).is_absolute()
+            ):
                 raise PolicyViolationError(
                     f"Absolute paths are forbidden in command arguments: {arg}",
                     vector="absolute_path_escape",

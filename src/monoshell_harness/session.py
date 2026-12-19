@@ -246,13 +246,12 @@ class SessionManager:
         )
 
         if restore_files:
+            from .security.policy import CapabilityPolicy
+
+            policy = CapabilityPolicy(self.workspace_root)
             for snap in turns_to_undo:
                 for rel_path, original_content in snap.file_snapshots.items():
-                    target = (self.workspace_root / rel_path).resolve()
-                    try:
-                        target.relative_to(self.workspace_root)
-                    except ValueError:
-                        continue
+                    target = policy.validate_path(rel_path, must_exist=False)
                     if original_content is None:
                         if target.exists() and target.is_file():
                             target.unlink()

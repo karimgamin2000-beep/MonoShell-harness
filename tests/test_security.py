@@ -77,7 +77,11 @@ def test_run_command_opt_in_blocks_inline_exec_sensitive_and_escape_args(tmp_pat
     outside_file = tmp_path.parent / "outside_secret.txt"
     outside_file.write_text("TOP_SECRET", encoding="utf-8")
     symlink_escape = tmp_path / "escape.py"
-    symlink_escape.symlink_to(outside_file)
+    try:
+        symlink_escape.symlink_to(outside_file)
+        symlink_created = True
+    except OSError:
+        symlink_created = False
 
     policy = CapabilityPolicy(
         tmp_path,
@@ -105,9 +109,10 @@ def test_run_command_opt_in_blocks_inline_exec_sensitive_and_escape_args(tmp_pat
         policy.authorize_and_compile(RunCommandAction(program="python", args=("/etc/passwd",)))
     assert exc_abs.value.vector == "absolute_path_escape"
 
-    with pytest.raises(PolicyViolationError) as exc_sym:
-        policy.authorize_and_compile(RunCommandAction(program="python", args=("escape.py",)))
-    assert exc_sym.value.vector == "symlink_escape"
+    if symlink_created:
+        with pytest.raises(PolicyViolationError) as exc_sym:
+            policy.authorize_and_compile(RunCommandAction(program="python", args=("escape.py",)))
+        assert exc_sym.value.vector == "symlink_escape"
 
     with pytest.raises(PolicyViolationError) as exc_git_c:
         policy.authorize_and_compile(RunCommandAction(program="git", args=("-C", "/tmp", "status")))
@@ -181,4 +186,40 @@ def test_windows_and_posix_path_traversal_blocked(tmp_path) -> None:
 
     with pytest.raises(PolicyViolationError):
         policy.authorize_and_compile(RunCommandAction(program="python", args=("..\\evil.py",)))
+
+
+def test_git_internals_and_session_files_blocked_and_git_safe_flags(tmp_path) -> None:
+    from monoshell_harness.security import GitDiffAction, GitStatusAction
+
+    (tmp_path / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / ".monoshell" / "sessions").mkdir(parents=True)
+    (tmp_path / ".monoshell" / "sessions" / "s1.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".monoshell" / "config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".monoshell" / "transcript.json").write_text("[]", encoding="utf-8")
+
+    policy = CapabilityPolicy(tmp_path)
+    for denied in [
+        ".git/hooks/pre-commit",
+        ".git/HEAD",
+        ".monoshell/sessions/s1.json",
+        ".monoshell/config.json",
+    ]:
+        with pytest.raises(PolicyViolationError) as exc_info:
+            policy.validate_path(denied, must_exist=False)
+        assert exc_info.value.vector == "sensitive_path_access"
+
+    # Self-editable transcript remains allowed
+    assert policy.validate_path(".monoshell/transcript.json", must_exist=True).name == "transcript.json"
+
+    status_argv = policy.authorize_and_compile(GitStatusAction(short=True))
+    assert ("-c", "core.fsmonitor=false") == status_argv[1:3]
+    assert ("-c", "core.hooksPath=") == status_argv[3:5]
+    assert ("-c", "diff.external=") == status_argv[5:7]
+
+    diff_argv = policy.authorize_and_compile(GitDiffAction(staged=False))
+    assert ("-c", "core.fsmonitor=false") == diff_argv[1:3]
+    assert ("-c", "core.hooksPath=") == diff_argv[3:5]
+    assert ("-c", "diff.external=") == diff_argv[5:7]
+
 

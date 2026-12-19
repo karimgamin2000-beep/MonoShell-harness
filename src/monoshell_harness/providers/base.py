@@ -125,7 +125,10 @@ MONOSHELL_TOOL_SCHEMA: dict[str, Any] = {
                         "staged": {"type": "boolean"},
                         "program": {
                             "type": "string",
-                            "description": "Allowlisted program: python, pytest, uv, git, ruff, node, npm, npx, pip.",
+                            "description": (
+                                "Program explicitly allowlisted in CapabilityPolicy.allowed_programs "
+                                "(disabled by default; unconfined interpreters require host opt-in)."
+                            ),
                         },
                         "args": {
                             "type": "array",
