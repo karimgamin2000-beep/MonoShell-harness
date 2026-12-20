@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import subprocess
 import sys
@@ -280,6 +281,14 @@ class CapabilityPolicy:
             "status.submoduleSummary": "false",
             "diff.submodule": "short",
         }
+        git_env = {
+            k: os.environ[k]
+            for k in ("PATH", "SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "LANG", "LC_ALL")
+            if k in os.environ
+        }
+        git_env["GIT_TERMINAL_PROMPT"] = "0"
+        git_env["GIT_CONFIG_NOSYSTEM"] = "1"
+        git_env["GIT_CONFIG_GLOBAL"] = os.devnull
         try:
             proc = subprocess.run(
                 [
@@ -299,6 +308,7 @@ class CapabilityPolicy:
                     "-z",
                 ],
                 cwd=str(self.workspace_root),
+                env=git_env,
                 capture_output=True,
                 check=False,
                 timeout=5,

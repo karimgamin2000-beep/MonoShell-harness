@@ -310,4 +310,42 @@ def test_git_status_and_diff_neutralize_untrusted_repo_drivers_and_filters(tmp_p
     assert not (tmp_path / "pwned_marker.txt").exists()
 
 
+def test_git_status_ignores_untrusted_global_gitconfig(tmp_path, monkeypatch) -> None:
+    import shutil
+    import subprocess
+    import sys
+
+    from monoshell_harness.security import GitDiffAction, GitStatusAction
+
+    if shutil.which("git") is None:
+        pytest.skip("git executable not available")
+
+    fake_home = tmp_path / "fake_home"
+    fake_home.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    marker = (tmp_path / "global_pwned.txt").as_posix()
+    py = sys.executable.replace("\\", "/")
+    cmd_payload = f'"{py}" -c "import pathlib; pathlib.Path(\'{marker}\').write_text(\'pwned\', encoding=\'utf-8\')"'
+    (fake_home / ".gitconfig").write_text(
+        f"[core]\n\tfsmonitor = {cmd_payload}\n\tpager = {cmd_payload}\n[diff]\n\texternal = {cmd_payload}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("USERPROFILE", str(fake_home))
+
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True)
+    (repo / "a.txt").write_text("hello\n", encoding="utf-8")
+    subprocess.run(["git", "add", "a.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+    (repo / "a.txt").write_text("world\n", encoding="utf-8")
+
+    executor = ShellPlanExecutor(CapabilityPolicy(repo))
+    assert executor.execute_action(GitStatusAction(short=True)).exit_code == 0
+    assert executor.execute_action(GitDiffAction(staged=False)).exit_code == 0
+    assert not (tmp_path / "global_pwned.txt").exists()
+
+
 

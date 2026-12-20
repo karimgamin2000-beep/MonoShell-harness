@@ -94,6 +94,8 @@ class ShellPlanExecutor:
             env = _build_sanitized_env()
             if isinstance(action, (GitStatusAction, GitDiffAction)):
                 env["GIT_TERMINAL_PROMPT"] = "0"
+                env["GIT_CONFIG_NOSYSTEM"] = "1"
+                env["GIT_CONFIG_GLOBAL"] = os.devnull
                 overrides = self.policy.git_config_overrides()
                 env["GIT_CONFIG_COUNT"] = str(len(overrides))
                 for idx, (key, value) in enumerate(overrides):

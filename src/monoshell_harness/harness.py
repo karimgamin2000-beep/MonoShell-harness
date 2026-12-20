@@ -154,11 +154,27 @@ class MonoShellHarness:
         return len(self.messages)
 
     def export_html(self, output_path: Path | None = None, *, title: str | None = None) -> Path:
-        """Export the current session to a self-contained HTML file."""
+        """Export the current session to a self-contained HTML file confined to the workspace."""
         self.session.messages = list(self.messages)
         ctx_chars = self.memory.context_char_count(self.messages)
         self.session.meter = self.meter.summary(ctx_chars)
-        return export_session_html(self.session, output_path=output_path, title=title)
+        if output_path is not None:
+            candidate = Path(output_path)
+            if candidate.is_absolute():
+                resolved_cand = candidate.resolve()
+                try:
+                    rel_str = resolved_cand.relative_to(self.policy.workspace_root).as_posix()
+                except ValueError as exc:
+                    raise PolicyViolationError(
+                        f"Export path escapes workspace root: {output_path}",
+                        vector="absolute_path_escape",
+                    ) from exc
+                resolved_target = self.policy.validate_path(rel_str, must_exist=False)
+            else:
+                resolved_target = self.policy.validate_path(str(candidate), must_exist=False)
+        else:
+            resolved_target = None
+        return export_session_html(self.session, output_path=resolved_target, title=title)
 
     def _compact_and_reconcile(self, keep_recent: int = 6) -> int:
         compacted, split_idx = self.memory.compact_messages_with_offset(

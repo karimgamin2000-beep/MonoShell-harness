@@ -202,3 +202,31 @@ def test_session_deserialization_and_export_block_path_traversal(tmp_path: Path,
     with pytest.raises(ValueError):
         mgr.load_session("bad")
 
+
+def test_harness_export_html_confines_output_path_to_workspace(tmp_path: Path) -> None:
+    from monoshell_harness.harness import HarnessConfig, MonoShellHarness
+    from monoshell_harness.providers.base import LLMProvider, ProviderResponse
+    from monoshell_harness.security.models import PolicyViolationError
+
+    class DummyProvider(LLMProvider):
+        name = "dummy"
+        model = "dummy-1"
+
+        def complete(self, system_prompt: str, messages: list[Message]) -> ProviderResponse:
+            return ProviderResponse(content="ok", tool_calls=[])
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    harness = MonoShellHarness(provider=DummyProvider(), config=HarnessConfig(workspace_root=ws))
+
+    for bad_target in (Path("../escape.html"), tmp_path / "abs.html", Path(".env")):
+        with pytest.raises(PolicyViolationError):
+            harness.export_html(output_path=bad_target)
+
+    assert not (tmp_path / "escape.html").exists()
+    assert not (tmp_path / "abs.html").exists()
+
+    ok_path = harness.export_html(output_path=Path("exports/session.html"))
+    assert ok_path == (ws / "exports" / "session.html").resolve()
+    assert ok_path.exists()
+
