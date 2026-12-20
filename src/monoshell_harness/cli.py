@@ -265,7 +265,7 @@ def _handle_slash_command(
         try:
             exported = harness.export_html(output_path=out_path)
             console.print(f"[green]Exported session to {exported}[/green]")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             console.print(f"[red]Export failed: {exc}[/red]")
         return True
     if verb == "/clear":

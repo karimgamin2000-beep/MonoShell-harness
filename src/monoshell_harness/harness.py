@@ -15,7 +15,12 @@ from .providers.base import LLMProvider, Message, ProviderError, ToolCall
 from .security.executor import ShellPlanExecutor
 from .security.models import ActionPlan, ExecutionResult, PolicyViolationError
 from .security.policy import CapabilityPolicy
-from .session import SessionData, SessionManager, TurnSnapshot
+from .session import (
+    SessionData,
+    SessionManager,
+    TurnSnapshot,
+    remap_message_count_after_compaction,
+)
 
 _PROMPT_PATH = Path(__file__).resolve().parent / "prompt.md"
 
@@ -155,10 +160,21 @@ class MonoShellHarness:
         self.session.meter = self.meter.summary(ctx_chars)
         return export_session_html(self.session, output_path=output_path, title=title)
 
-    def compact_history(self, keep_recent: int = 6) -> int:
-        """Compact older messages into a summary note, returning the new message count."""
-        self.messages = self.memory.compact_messages(self.messages, keep_recent=keep_recent)
+    def _compact_and_reconcile(self, keep_recent: int = 6) -> int:
+        compacted, split_idx = self.memory.compact_messages_with_offset(
+            self.messages,
+            keep_recent=keep_recent,
+        )
+        self.messages = compacted
+        if split_idx > 1:
+            self.session_manager.reconcile_compaction(self.session, split_idx)
         self.memory.save(self.messages)
+        return split_idx
+
+    def compact_history(self, keep_recent: int = 6) -> int:
+        """Compact older messages into a summary note, reconciling session turns and persisting."""
+        self._compact_and_reconcile(keep_recent=keep_recent)
+        self._sync_and_save_session()
         return len(self.messages)
 
     def _collect_mutating_paths(self, tc: ToolCall) -> list[str]:
@@ -189,7 +205,8 @@ class MonoShellHarness:
 
     def _strip_incomplete_tool_turn(self, start_msg_count: int) -> None:
         """Remove trailing incomplete assistant(tool_calls)/tool messages after an interruption."""
-        while len(self.messages) > start_msg_count:
+        floor = 0 if start_msg_count > len(self.messages) else start_msg_count
+        while len(self.messages) > floor:
             last = self.messages[-1]
             if last.role == "tool":
                 # Check if the preceding assistant message has matching tool responses.
@@ -201,7 +218,7 @@ class MonoShellHarness:
 
         # Also if we interrupted mid-tool-loop (some tool responses appended, not all),
         # trim back to the last assistant message with tool_calls.
-        for idx in range(len(self.messages) - 1, start_msg_count - 1, -1):
+        for idx in range(len(self.messages) - 1, floor - 1, -1):
             msg = self.messages[idx]
             if msg.role == "assistant" and msg.tool_calls:
                 expected_ids = {tc.id for tc in msg.tool_calls}
@@ -236,7 +253,7 @@ class MonoShellHarness:
     def run_task(self, user_prompt: str) -> str:
         """Run the autonomous agent loop for one user prompt until final answer or max_turns."""
         start_msg_count = len(self.messages)
-        user_turn_index = len(self.session.turns) + 1
+        user_turn_index = max((t.turn_index for t in self.session.turns), default=0) + 1
         pre_turn_files: dict[str, str | None] = {}
 
         self.messages.append(Message(role="user", content=user_prompt))
@@ -248,8 +265,9 @@ class MonoShellHarness:
                 self.messages = self.memory.sync_from_disk_if_edited(self.messages)
                 threshold = self.config.auto_compact_threshold
                 if threshold is not None and self.memory.context_char_count(self.messages) >= threshold:
-                    self.messages = self.memory.compact_messages(self.messages)
-                    self.memory.save(self.messages)
+                    split_idx = self._compact_and_reconcile()
+                    if split_idx > 1:
+                        start_msg_count = remap_message_count_after_compaction(start_msg_count, split_idx)
 
                 response = self.provider.complete(self.system_prompt, self.messages)
                 self.meter.record(response.usage)

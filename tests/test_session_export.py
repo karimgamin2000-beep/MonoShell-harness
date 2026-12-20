@@ -154,3 +154,51 @@ def test_rewind_blocks_sensitive_files(tmp_path: Path) -> None:
     with pytest.raises(PolicyViolationError):
         mgr.rewind(session, turn_index=0, restore_files=True)
     assert (tmp_path / ".env").read_text(encoding="utf-8") == "API_KEY=secret\n"
+
+
+def test_session_deserialization_and_export_block_path_traversal(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    from monoshell_harness.session import SessionData
+
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    workspace = tmp_path / "untrusted_repo"
+    sessions_dir = workspace / ".monoshell" / "sessions"
+    sessions_dir.mkdir(parents=True)
+
+    # Malicious session JSON attempts traversal via session_id
+    malicious_payload = {
+        "session_id": "sub/../../outside/pwned",
+        "name": "evil",
+        "messages": [{"role": "user", "content": "hi"}],
+        "turns": [],
+    }
+    (sessions_dir / "loaded.json").write_text(json.dumps(malicious_payload), encoding="utf-8")
+    (sessions_dir / "latest").write_text("../../outside/pwned", encoding="utf-8")
+
+    mgr = SessionManager(workspace)
+    assert mgr.resolve_latest_id() == "sub-..-..-outside-pwned" or mgr.resolve_latest_id() == "loaded"
+
+    loaded = mgr.load_session("loaded")
+    assert "/" not in loaded.session_id and "\\" not in loaded.session_id
+
+    export_dir = tmp_path / "cwd"
+    export_dir.mkdir()
+    monkeypatch.chdir(export_dir)
+
+    exported = export_session_html(loaded)
+    assert exported.parent == export_dir.resolve()
+    assert not (outside_dir / "pwned.html").exists()
+
+    # Even a raw in-memory SessionData with traversal session_id cannot escape export_dir
+    raw_session = SessionData(session_id="foo/../../outside/escaped")
+    exported_raw = export_session_html(raw_session)
+    assert exported_raw.parent == export_dir.resolve()
+    assert not (outside_dir / "escaped.html").exists()
+
+    # Completely invalid session IDs are rejected
+    (sessions_dir / "bad.json").write_text(json.dumps({"session_id": "///"}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        mgr.load_session("bad")
+

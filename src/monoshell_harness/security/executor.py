@@ -12,6 +12,8 @@ from .models import (
     ActionPlan,
     EditFileAction,
     ExecutionResult,
+    GitDiffAction,
+    GitStatusAction,
     ListDirAction,
     PolicyViolationError,
     ReadFileAction,
@@ -89,13 +91,21 @@ class ShellPlanExecutor:
             result = self._exec_search_text(argv, action)
         else:
             timeout = action.timeout_seconds if isinstance(action, RunCommandAction) else self.default_timeout_seconds
+            env = _build_sanitized_env()
+            if isinstance(action, (GitStatusAction, GitDiffAction)):
+                env["GIT_TERMINAL_PROMPT"] = "0"
+                overrides = self.policy.git_config_overrides()
+                env["GIT_CONFIG_COUNT"] = str(len(overrides))
+                for idx, (key, value) in enumerate(overrides):
+                    env[f"GIT_CONFIG_KEY_{idx}"] = key
+                    env[f"GIT_CONFIG_VALUE_{idx}"] = value
             try:
                 proc = subprocess.run(
                     list(argv),
                     check=False,
                     shell=False,
                     cwd=str(self.policy.workspace_root),
-                    env=_build_sanitized_env(),
+                    env=env,
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

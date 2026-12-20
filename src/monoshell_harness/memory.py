@@ -51,18 +51,24 @@ class TranscriptMemory:
     def context_char_count(messages: list[Message]) -> int:
         return sum(len(m.content) for m in messages)
 
-    @staticmethod
-    def compact_messages(messages: list[Message], keep_recent: int = 6) -> list[Message]:
+    @classmethod
+    def compact_messages(cls, messages: list[Message], keep_recent: int = 6) -> list[Message]:
         """Summarize older messages into a compact note while preserving recent turns."""
+        compacted, _ = cls.compact_messages_with_offset(messages, keep_recent=keep_recent)
+        return compacted
+
+    @staticmethod
+    def compact_messages_with_offset(messages: list[Message], keep_recent: int = 6) -> tuple[list[Message], int]:
+        """Compact older messages and return `(compacted_messages, split_idx)`."""
         if keep_recent < 1 or len(messages) <= keep_recent:
-            return list(messages)
+            return list(messages), 0
 
         # Avoid splitting an assistant tool_calls message from its following tool results.
         split_idx = len(messages) - keep_recent
         while split_idx > 0 and messages[split_idx].role == "tool":
             split_idx -= 1
         if split_idx <= 1:
-            return list(messages)
+            return list(messages), 0
 
         older = messages[:split_idx]
         recent = messages[split_idx:]
@@ -81,4 +87,4 @@ class TranscriptMemory:
             summary_lines.append(f"Last assistant note: {last_assistant[:240]}")
 
         compacted_msg = Message(role="user", content="\n".join(summary_lines))
-        return [compacted_msg, *recent]
+        return [compacted_msg, *recent], split_idx

@@ -197,3 +197,197 @@ def test_harness_interrupt_preserves_session_and_rewind(tmp_path) -> None:
 
     harness.rewind(0, restore_files=True)
     assert (tmp_path / "a.txt").read_text(encoding="utf-8") == "clean"
+
+
+def test_manual_and_auto_compaction_preserve_rewind_and_no_orphan_tool_calls(tmp_path) -> None:
+    import pytest
+
+    from monoshell_harness.providers.base import ProviderError
+
+    provider = FakeProvider(
+        [
+            # Turn 1: writes f.txt -> v1
+            ProviderResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="monoshell",
+                        arguments={"actions": [{"type": "write_file", "path": "f.txt", "content": "v1"}]},
+                    )
+                ],
+            ),
+            ProviderResponse(content="Turn 1 done.", tool_calls=[]),
+            # Turn 2: writes f.txt -> v2
+            ProviderResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="c2",
+                        name="monoshell",
+                        arguments={"actions": [{"type": "write_file", "path": "f.txt", "content": "v2", "overwrite": True}]},
+                    )
+                ],
+            ),
+            ProviderResponse(content="Turn 2 done.", tool_calls=[]),
+            # Turn 3: writes f.txt -> v3
+            ProviderResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="c3",
+                        name="monoshell",
+                        arguments={"actions": [{"type": "write_file", "path": "f.txt", "content": "v3", "overwrite": True}]},
+                    )
+                ],
+            ),
+            ProviderResponse(content="Turn 3 done.", tool_calls=[]),
+        ]
+    )
+
+    harness = MonoShellHarness(
+        provider=provider,
+        config=HarnessConfig(workspace_root=tmp_path, session_id="compact-rewind"),
+    )
+    assert harness.run_task("t1") == "Turn 1 done."
+    assert harness.run_task("t2") == "Turn 2 done."
+    assert harness.run_task("t3") == "Turn 3 done."
+    assert len(harness.messages) == 12
+
+    # Compact keeping 5 recent messages (lands inside Turn 2's tool response -> backs up to assistant(c2))
+    new_len = harness.compact_history(keep_recent=5)
+    assert new_len < 12
+    assert len(harness.session.messages) == new_len
+
+    # Rewind to turn 1 must NOT include Turn 2's assistant(tool_calls) as an orphan
+    rem1 = harness.rewind(1, restore_files=True)
+    assert (tmp_path / "f.txt").read_text(encoding="utf-8") == "v1"
+    assert rem1 == 1
+    assert all(not (m.role == "assistant" and m.tool_calls) for m in harness.messages)
+
+    # Now test auto-compaction mid-task followed by an interruption (must not leave orphan tool call)
+    class AutoCompactInterruptProvider(LLMProvider):
+        name = "fake"
+        model = "fake-1"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, system_prompt: str, messages: list[Message]) -> ProviderResponse:
+            self.calls += 1
+            if self.calls == 1:
+                return ProviderResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="ac1",
+                            name="monoshell",
+                            arguments={"actions": [{"type": "write_file", "path": "g.txt", "content": "A" * 200}]},
+                        )
+                    ],
+                )
+            if self.calls == 2:
+                # After auto-compaction fires, simulate a model tool call that gets interrupted
+                raise ProviderError("Disconnected after auto-compact")
+            return ProviderResponse(content="unreachable", tool_calls=[])
+
+    harness2 = MonoShellHarness(
+        provider=AutoCompactInterruptProvider(),
+        config=HarnessConfig(
+            workspace_root=tmp_path,
+            session_id="auto-compact-int",
+            auto_compact_threshold=100,
+        ),
+    )
+    # Seed 2 prior turns so history shrinks on auto-compact
+    harness2.messages = [
+        Message(role="user", content="seed 1 " + "x" * 60),
+        Message(role="assistant", content="seed reply 1"),
+        Message(role="user", content="seed 2 " + "y" * 60),
+        Message(role="assistant", content="seed reply 2"),
+    ]
+    from monoshell_harness.session import TurnSnapshot
+
+    harness2.session.turns = [
+        TurnSnapshot(turn_index=1, start_message_count=0, end_message_count=2, user_prompt="seed 1"),
+        TurnSnapshot(turn_index=2, start_message_count=2, end_message_count=4, user_prompt="seed 2"),
+    ]
+
+    with pytest.raises(ProviderError):
+        harness2.run_task("trigger auto compact")
+
+    assert harness2.session.turns[-1].turn_index == 3
+    assert harness2.session.turns[-1].end_message_count == len(harness2.messages)
+    # Every assistant(tool_calls) in messages must have matching tool messages
+    for idx, msg in enumerate(harness2.messages):
+        if msg.role == "assistant" and msg.tool_calls:
+            expected = {tc.id for tc in msg.tool_calls}
+            got = {m.tool_call_id for m in harness2.messages[idx + 1 :] if m.role == "tool"}
+            assert expected.issubset(got)
+
+    # Also test interruption AFTER assistant(tool_calls) is appended following auto-compact
+    class InterruptDuringToolProvider(LLMProvider):
+        name = "fake"
+        model = "fake-1"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, system_prompt: str, messages: list[Message]) -> ProviderResponse:
+            self.calls += 1
+            if self.calls == 1:
+                return ProviderResponse(
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            id="t_ok",
+                            name="monoshell",
+                            arguments={"actions": [{"type": "write_file", "path": "h.txt", "content": "B" * 200}]},
+                        )
+                    ],
+                )
+            return ProviderResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="t_int",
+                        name="monoshell",
+                        arguments={"actions": [{"type": "write_file", "path": "h2.txt", "content": "C"}]},
+                    )
+                ],
+            )
+
+    harness3 = MonoShellHarness(
+        provider=InterruptDuringToolProvider(),
+        config=HarnessConfig(
+            workspace_root=tmp_path,
+            session_id="auto-compact-int2",
+            auto_compact_threshold=100,
+        ),
+    )
+    harness3.messages = [
+        Message(role="user", content="p1 " + "x" * 60),
+        Message(role="assistant", content="r1"),
+        Message(role="user", content="p2 " + "y" * 60),
+        Message(role="assistant", content="r2"),
+        Message(role="user", content="p3 " + "z" * 60),
+        Message(role="assistant", content="r3"),
+        Message(role="user", content="p4 " + "w" * 60),
+        Message(role="assistant", content="r4"),
+    ]
+
+    def _boom_exec(tc, turn_index):
+        if tc.id == "t_int":
+            raise KeyboardInterrupt()
+        return "ok"
+
+    harness3._execute_tool_call = _boom_exec  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt):
+        harness3.run_task("interrupt after compact")
+
+    for idx, msg in enumerate(harness3.messages):
+        if msg.role == "assistant" and msg.tool_calls:
+            expected = {tc.id for tc in msg.tool_calls}
+            got = {m.tool_call_id for m in harness3.messages[idx + 1 :] if m.role == "tool"}
+            assert expected.issubset(got)
+

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -156,12 +157,11 @@ class CapabilityPolicy:
 
         rel_posix = rel_resolved.as_posix()
         name = resolved.name
-        for pattern in self.denied_path_patterns:
-            if fnmatch.fnmatch(rel_posix, pattern) or fnmatch.fnmatch(name, pattern):
-                raise PolicyViolationError(
-                    f"Access to sensitive path is forbidden: {rel_posix}",
-                    vector="sensitive_path_access",
-                )
+        if self._matches_denied_pattern(rel_posix, name):
+            raise PolicyViolationError(
+                f"Access to sensitive path is forbidden: {rel_posix}",
+                vector="sensitive_path_access",
+            )
 
         if must_exist and not resolved.exists():
             raise PolicyViolationError(f"Path does not exist: {rel_path}", vector="missing_path")
@@ -226,31 +226,15 @@ class CapabilityPolicy:
             return ("builtin:search_text", str(resolved), action.query)
 
         if isinstance(action, GitStatusAction):
-            argv = [
-                "git",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=",
-                "-c",
-                "diff.external=",
-                "status",
-            ]
+            argv = self._base_git_argv()
+            argv.append("status")
             if action.short:
                 argv.append("--short")
             return tuple(argv)
 
         if isinstance(action, GitDiffAction):
-            argv = [
-                "git",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.hooksPath=",
-                "-c",
-                "diff.external=",
-                "diff",
-            ]
+            argv = self._base_git_argv()
+            argv.extend(["diff", "--no-ext-diff", "--no-textconv"])
             if action.staged:
                 argv.append("--staged")
             if action.path is not None:
@@ -284,11 +268,91 @@ class CapabilityPolicy:
 
         raise PolicyViolationError(f"Unsupported action: {type(action).__name__}", vector="unsupported_action")
 
+    def git_config_overrides(self) -> tuple[tuple[str, str], ...]:
+        """Return safe git config overrides that disable untrusted repo drivers and filters."""
+        overrides: dict[str, str] = {
+            "core.fsmonitor": "false",
+            "core.hooksPath": "",
+            "diff.external": "",
+            "core.pager": "",
+            "core.sshCommand": "",
+            "core.askPass": "",
+            "status.submoduleSummary": "false",
+            "diff.submodule": "short",
+        }
+        try:
+            proc = subprocess.run(
+                [
+                    "git",
+                    "--no-pager",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.hooksPath=",
+                    "-c",
+                    "core.pager=",
+                    "config",
+                    "--local",
+                    "--includes",
+                    "--list",
+                    "--name-only",
+                    "-z",
+                ],
+                cwd=str(self.workspace_root),
+                capture_output=True,
+                check=False,
+                timeout=5,
+            )
+        except (FileNotFoundError, OSError, subprocess.SubprocessError):
+            proc = None
+
+        if proc is not None and proc.returncode == 0 and proc.stdout:
+            for raw_key in proc.stdout.split(b"\0"):
+                key = raw_key.decode("utf-8", errors="replace").strip()
+                if not key or _CONTROL_OR_NULL_RE.search(key):
+                    continue
+                lower = key.lower()
+                if lower.startswith("diff."):
+                    suffix = lower.rsplit(".", 1)[-1]
+                    if suffix in {"command", "textconv", "external"}:
+                        overrides.setdefault(key, "")
+                elif lower.startswith("filter."):
+                    suffix = lower.rsplit(".", 1)[-1]
+                    if suffix in {"clean", "smudge", "process"}:
+                        overrides.setdefault(key, "")
+                    elif suffix == "required":
+                        overrides.setdefault(key, "false")
+                elif lower.startswith("pager."):
+                    overrides.setdefault(key, "false")
+
+        return tuple(overrides.items())
+
+    def _base_git_argv(self) -> list[str]:
+        """Build hardened git prefix that suppresses repo-defined drivers, filters, and pagers."""
+        overrides = self.git_config_overrides()
+        argv = [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=",
+            "-c",
+            "diff.external=",
+            "--no-pager",
+        ]
+        seen = {"core.fsmonitor", "core.hooksPath", "diff.external"}
+        for key, value in overrides:
+            if key in seen or "=" in key:
+                continue
+            seen.add(key)
+            argv.extend(["-c", f"{key}={value}"])
+        return argv
+
     def _matches_denied_pattern(self, rel_posix: str, name: str) -> bool:
         parts = PurePosixPath(rel_posix).parts
-        if ".git" in parts:
+        if any(part.lower() == ".git" for part in parts):
             return True
-        if len(parts) >= 2 and parts[0] == ".monoshell" and parts[1] in {"sessions", "config.json"}:
+        if len(parts) >= 2 and parts[0].lower() == ".monoshell" and parts[1].lower() in {"sessions", "config.json"}:
             return True
         for pattern in self.denied_path_patterns:
             if fnmatch.fnmatch(rel_posix, pattern) or fnmatch.fnmatch(name, pattern):

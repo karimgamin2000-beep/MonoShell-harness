@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .session import SessionData
+from .session import SessionData, sanitize_session_id
 
 _HTML_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
@@ -221,7 +221,11 @@ def export_session_html(
     title: str | None = None,
 ) -> Path:
     """Write a self-contained HTML export of `session` to `output_path` and return its Path."""
-    target = output_path or Path(f"monoshell-{session.session_id}.html")
+    if output_path is None:
+        safe_id = sanitize_session_id(session.session_id)
+        target = Path(f"monoshell-{safe_id}.html")
+    else:
+        target = output_path
     target = target.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(render_session_html(session, title=title), encoding="utf-8")

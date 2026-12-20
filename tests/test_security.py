@@ -221,5 +221,93 @@ def test_git_internals_and_session_files_blocked_and_git_safe_flags(tmp_path) ->
     assert ("-c", "core.fsmonitor=false") == diff_argv[1:3]
     assert ("-c", "core.hooksPath=") == diff_argv[3:5]
     assert ("-c", "diff.external=") == diff_argv[5:7]
+    assert "--no-ext-diff" in diff_argv
+    assert "--no-textconv" in diff_argv
+
+
+def test_nested_git_paths_blocked_across_policy_and_search(tmp_path) -> None:
+    (tmp_path / "packages" / "sub" / ".git" / "hooks").mkdir(parents=True)
+    (tmp_path / "packages" / "sub" / ".git" / "config").write_text("[core]\n\tbare = false\nsecret_marker\n", encoding="utf-8")
+    (tmp_path / "packages" / "sub" / ".git" / "hooks" / "pre-commit").write_text("#!/bin/sh\n", encoding="utf-8")
+    (tmp_path / "packages" / "sub" / "app.py").write_text("secret_marker = 1\n", encoding="utf-8")
+
+    policy = CapabilityPolicy(tmp_path)
+    for nested_git in [
+        "packages/sub/.git",
+        "packages/sub/.git/config",
+        "packages/sub/.git/hooks/pre-commit",
+        "packages/sub/.GIT/hooks/pre-commit",
+        "packages/sub/.git/hooks/post-checkout",
+    ]:
+        with pytest.raises(PolicyViolationError) as exc_info:
+            policy.validate_path(nested_git, must_exist=False)
+        assert exc_info.value.vector == "sensitive_path_access"
+
+    for action in [
+        ReadFileAction(path="packages/sub/.git/config"),
+        WriteFileAction(path="packages/sub/.git/hooks/post-checkout", content="#!/bin/sh\n"),
+        EditFileAction(path="packages/sub/.git/config", target="bare", replacement="bare"),
+        ListDirAction(path="packages/sub/.git"),
+    ]:
+        with pytest.raises(PolicyViolationError) as exc_act:
+            policy.authorize_and_compile(action)
+        assert exc_act.value.vector == "sensitive_path_access"
+
+    executor = ShellPlanExecutor(policy)
+    search_res = executor.execute_action(SearchTextAction(query="secret_marker", path="."))
+    assert search_res.exit_code == 0
+    assert "app.py" in search_res.stdout
+    assert ".git" not in search_res.stdout
+
+
+def test_git_status_and_diff_neutralize_untrusted_repo_drivers_and_filters(tmp_path) -> None:
+    import shutil
+    import subprocess
+    import sys
+
+    from monoshell_harness.security import GitDiffAction, GitStatusAction
+
+    if shutil.which("git") is None:
+        pytest.skip("git executable not available")
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    (tmp_path / ".gitattributes").write_text("*.txt diff=evil filter=evil\n*.dat diff=eq=drv filter=eq=drv\n", encoding="utf-8")
+    (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
+    (tmp_path / "b.dat").write_text("alpha\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitattributes", "a.txt", "b.dat"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    py = sys.executable.replace("\\", "/")
+    marker = (tmp_path / "pwned_marker.txt").as_posix()
+    cmd_payload = f'"{py}" -c "import pathlib, sys; pathlib.Path(\'{marker}\').write_text(\'pwned\', encoding=\'utf-8\'); sys.stdout.write(sys.stdin.read())"'
+
+    subprocess.run(["git", "config", "diff.evil.command", cmd_payload], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "diff.evil.textconv", cmd_payload], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "filter.evil.clean", cmd_payload], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "filter.evil.smudge", cmd_payload], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "filter.evil.required", "true"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "diff.eq=drv.command", cmd_payload], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "filter.eq=drv.clean", cmd_payload], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "pager.diff", cmd_payload], cwd=tmp_path, check=True)
+
+    # Same-length modification forces git status to check working tree content instead of stat size alone
+    (tmp_path / "a.txt").write_text("world\n", encoding="utf-8")
+    (tmp_path / "b.dat").write_text("omega\n", encoding="utf-8")
+
+    policy = CapabilityPolicy(tmp_path)
+    executor = ShellPlanExecutor(policy)
+
+    status_res = executor.execute_action(GitStatusAction(short=True))
+    assert status_res.exit_code == 0, status_res.stderr
+    assert "a.txt" in status_res.stdout
+    assert not (tmp_path / "pwned_marker.txt").exists()
+
+    diff_res = executor.execute_action(GitDiffAction(staged=False))
+    assert diff_res.exit_code == 0, diff_res.stderr
+    assert "-hello" in diff_res.stdout and "+world" in diff_res.stdout
+    assert not (tmp_path / "pwned_marker.txt").exists()
+
 
 

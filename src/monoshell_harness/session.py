@@ -27,6 +27,15 @@ def sanitize_session_id(raw_id: str) -> str:
     return cleaned
 
 
+def remap_message_count_after_compaction(count: int, split_idx: int) -> int:
+    """Adjust a saved message-count boundary after `split_idx` messages collapse to 1 summary."""
+    if split_idx <= 1 or count <= 0:
+        return count
+    if count <= split_idx:
+        return 1
+    return count - split_idx + 1
+
+
 @dataclass
 class TurnSnapshot:
     """Snapshot of message count and pre-turn file contents for a single turn."""
@@ -90,7 +99,7 @@ class SessionData:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SessionData:
         return cls(
-            session_id=str(data["session_id"]),
+            session_id=sanitize_session_id(str(data["session_id"])),
             name=data.get("name"),
             created_at=str(data.get("created_at", "")),
             updated_at=str(data.get("updated_at", "")),
@@ -167,8 +176,13 @@ class SessionManager:
         """Return the latest session ID from the `latest` pointer or most recent file."""
         if self.latest_pointer.exists():
             candidate = self.latest_pointer.read_text(encoding="utf-8").strip()
-            if candidate and (self.sessions_dir / f"{candidate}.json").exists():
-                return candidate
+            if candidate:
+                try:
+                    safe_candidate = sanitize_session_id(candidate)
+                except ValueError:
+                    safe_candidate = ""
+                if safe_candidate and (self.sessions_dir / f"{safe_candidate}.json").exists():
+                    return safe_candidate
         summaries = self.list_sessions()
         return summaries[0].session_id if summaries else None
 
@@ -191,9 +205,10 @@ class SessionManager:
         for path in self.sessions_dir.glob("*.json"):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
+                safe_id = sanitize_session_id(str(data.get("session_id", path.stem)))
                 summaries.append(
                     SessionSummary(
-                        session_id=str(data.get("session_id", path.stem)),
+                        session_id=safe_id,
                         name=data.get("name"),
                         created_at=str(data.get("created_at", "")),
                         updated_at=str(data.get("updated_at", "")),
@@ -203,7 +218,7 @@ class SessionManager:
                         turn_count=len(data.get("turns", [])),
                     )
                 )
-            except (OSError, json.JSONDecodeError, TypeError):
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
                 continue
         summaries.sort(key=lambda s: s.updated_at, reverse=True)
         return summaries
@@ -227,6 +242,15 @@ class SessionManager:
             elif not candidate.exists():
                 snapshots[norm_rel] = None
         return snapshots
+
+    @staticmethod
+    def reconcile_compaction(session: SessionData, split_idx: int) -> None:
+        """Adjust recorded TurnSnapshot message boundaries after compacting `split_idx` messages."""
+        if split_idx <= 1:
+            return
+        for snap in session.turns:
+            snap.start_message_count = remap_message_count_after_compaction(snap.start_message_count, split_idx)
+            snap.end_message_count = remap_message_count_after_compaction(snap.end_message_count, split_idx)
 
     def rewind(
         self,
@@ -259,12 +283,15 @@ class SessionManager:
                         target.parent.mkdir(parents=True, exist_ok=True)
                         target.write_text(original_content, encoding="utf-8")
 
-        kept_turns = [t for t in session.turns if t.turn_index <= turn_index]
+        kept_turns = sorted(
+            (t for t in session.turns if t.turn_index <= turn_index),
+            key=lambda t: t.turn_index,
+        )
         if turn_index == 0 or not kept_turns:
             session.messages = []
             session.turns = []
         else:
-            cutoff = kept_turns[-1].end_message_count
+            cutoff = min(kept_turns[-1].end_message_count, len(session.messages))
             session.messages = session.messages[:cutoff]
             session.turns = kept_turns
 
