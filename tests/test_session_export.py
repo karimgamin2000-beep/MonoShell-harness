@@ -1,7 +1,9 @@
-"""Tests for persistent SessionManager, turn-level rewind, and HTML export."""
+﻿"""Tests for persistent SessionManager, turn-level rewind, and HTML export."""
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -229,4 +231,70 @@ def test_harness_export_html_confines_output_path_to_workspace(tmp_path: Path) -
     ok_path = harness.export_html(output_path=Path("exports/session.html"))
     assert ok_path == (ws / "exports" / "session.html").resolve()
     assert ok_path.exists()
+
+
+
+def _symlink_or_skip(link: Path, target: Path, is_dir: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=is_dir)
+        return
+    except (OSError, NotImplementedError):
+        pass
+    if is_dir and os.name == "nt":  # directory junction needs no privilege
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=False, capture_output=True)
+        if result.returncode == 0:
+            return
+    pytest.skip("symlinks not supported")
+
+
+def test_session_save_refuses_symlinked_monoshell_dir(tmp_path: Path) -> None:
+    from monoshell_harness.security.models import PolicyViolationError
+
+    workspace = tmp_path / "ws"
+    outside = tmp_path / "outside"
+    workspace.mkdir()
+    outside.mkdir()
+    _symlink_or_skip(workspace / ".monoshell", outside, is_dir=True)
+    mgr = SessionManager(workspace)
+    with pytest.raises(PolicyViolationError):
+        mgr.save_session(mgr.create_session(session_id="s"))
+    assert list(outside.iterdir()) == []
+
+
+def test_transcript_memory_refuses_symlinked_file(tmp_path: Path) -> None:
+    from monoshell_harness.memory import TranscriptMemory
+    from monoshell_harness.security.models import PolicyViolationError
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "transcript.json"
+    victim.write_text("keep", encoding="utf-8")
+    _symlink_or_skip(workspace / ".monoshell", outside, is_dir=True)
+    with pytest.raises(PolicyViolationError):
+        TranscriptMemory(workspace).save([Message(role="user", content="x")])
+    assert victim.read_text(encoding="utf-8") == "keep"
+
+
+def test_forbidden_path_not_snapshotted_so_rewind_survives(tmp_path: Path) -> None:
+    mgr = SessionManager(tmp_path)
+    (tmp_path / ".env").write_text("SECRET=1", encoding="utf-8")
+    assert mgr.capture_file_snapshots([".env", "ok.txt"]) == {"ok.txt": None}
+
+    session = mgr.create_session(session_id="r")
+    session.messages = [Message(role="user", content="a")]
+    session.turns = [
+        TurnSnapshot(
+            turn_index=1,
+            start_message_count=0,
+            end_message_count=1,
+            file_snapshots=mgr.capture_file_snapshots([".env"]),
+        )
+    ]
+    mgr.rewind(session, 0)
+    assert session.turns == []
+    assert (tmp_path / ".env").read_text(encoding="utf-8") == "SECRET=1"
+
+
 

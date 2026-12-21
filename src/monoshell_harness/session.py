@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ._fsutil import safe_read_text, safe_write_text
 from .providers.base import Message
+from .security.models import PolicyViolationError
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9._-]+")
 
@@ -162,20 +164,23 @@ class SessionManager:
 
     def save_session(self, session: SessionData) -> Path:
         """Persist a session to `.monoshell/sessions/<id>.json` and update `latest`."""
-        self.sessions_dir.mkdir(parents=True, exist_ok=True)
         session.updated_at = _utc_now_iso()
         target = self._session_path(session.session_id)
-        target.write_text(
+        safe_write_text(
+            self.workspace_root,
+            target,
             json.dumps(session.to_dict(), indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
         )
-        self.latest_pointer.write_text(session.session_id, encoding="utf-8")
+        safe_write_text(self.workspace_root, self.latest_pointer, session.session_id)
         return target
 
     def resolve_latest_id(self) -> str | None:
         """Return the latest session ID from the `latest` pointer or most recent file."""
         if self.latest_pointer.exists():
-            candidate = self.latest_pointer.read_text(encoding="utf-8").strip()
+            try:
+                candidate = safe_read_text(self.workspace_root, self.latest_pointer).strip()
+            except PolicyViolationError:
+                candidate = ""
             if candidate:
                 try:
                     safe_candidate = sanitize_session_id(candidate)
@@ -194,7 +199,7 @@ class SessionManager:
         path = self._session_path(target_id)
         if not path.exists():
             raise FileNotFoundError(f"Session {target_id!r} not found at {path}.")
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(safe_read_text(self.workspace_root, path))
         return SessionData.from_dict(data)
 
     def list_sessions(self) -> list[SessionSummary]:
@@ -204,7 +209,7 @@ class SessionManager:
         summaries: list[SessionSummary] = []
         for path in self.sessions_dir.glob("*.json"):
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(safe_read_text(self.workspace_root, path))
                 safe_id = sanitize_session_id(str(data.get("session_id", path.stem)))
                 summaries.append(
                     SessionSummary(
@@ -218,16 +223,23 @@ class SessionManager:
                         turn_count=len(data.get("turns", [])),
                     )
                 )
-            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            except (OSError, json.JSONDecodeError, TypeError, ValueError, PolicyViolationError):
                 continue
         summaries.sort(key=lambda s: s.updated_at, reverse=True)
         return summaries
 
     def capture_file_snapshots(self, rel_paths: list[str]) -> dict[str, str | None]:
         """Read current workspace file contents (or None if absent) prior to modification."""
+        from .security.policy import CapabilityPolicy
+
+        policy = CapabilityPolicy(self.workspace_root)
         snapshots: dict[str, str | None] = {}
         for rel in rel_paths:
-            candidate = (self.workspace_root / rel).resolve()
+            try:
+                candidate = policy.validate_path(rel, must_exist=False)
+            except PolicyViolationError:
+                # Forbidden/sensitive paths are never mutated, so never snapshot them.
+                continue
             try:
                 norm_rel = candidate.relative_to(self.workspace_root).as_posix()
             except ValueError:
@@ -280,8 +292,7 @@ class SessionManager:
                         if target.exists() and target.is_file():
                             target.unlink()
                     else:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_text(original_content, encoding="utf-8")
+                        safe_write_text(self.workspace_root, target, original_content)
 
         kept_turns = sorted(
             (t for t in session.turns if t.turn_index <= turn_index),

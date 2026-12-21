@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ._fsutil import safe_read_text, safe_write_text
 from .providers.base import Message
 
 
@@ -14,20 +15,19 @@ class TranscriptMemory:
     def __init__(self, workspace_root: Path, rel_path: str = ".monoshell/transcript.json") -> None:
         self.workspace_root = workspace_root.resolve()
         self.rel_path = rel_path
-        self.file_path = (self.workspace_root / rel_path).resolve()
+        self.file_path = self.workspace_root / rel_path
         self._last_written_text: str | None = None
 
     def save(self, messages: list[Message]) -> None:
-        self.file_path.parent.mkdir(parents=True, exist_ok=True)
         payload = [m.to_dict() for m in messages]
         text = json.dumps(payload, indent=2, ensure_ascii=False)
-        self.file_path.write_text(text, encoding="utf-8")
+        safe_write_text(self.workspace_root, self.file_path, text)
         self._last_written_text = text
 
     def load(self) -> list[Message]:
         if not self.file_path.exists():
             return []
-        raw = self.file_path.read_text(encoding="utf-8")
+        raw = safe_read_text(self.workspace_root, self.file_path)
         data = json.loads(raw)
         if not isinstance(data, list):
             return []
@@ -37,7 +37,7 @@ class TranscriptMemory:
         """If the model modified the transcript file on disk, reload its version."""
         if not self.file_path.exists():
             return current_messages
-        disk_text = self.file_path.read_text(encoding="utf-8")
+        disk_text = safe_read_text(self.workspace_root, self.file_path)
         if self._last_written_text is not None and disk_text != self._last_written_text:
             try:
                 edited = self.load()
