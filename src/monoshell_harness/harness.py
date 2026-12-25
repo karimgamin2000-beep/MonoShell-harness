@@ -158,23 +158,12 @@ class MonoShellHarness:
         self.session.messages = list(self.messages)
         ctx_chars = self.memory.context_char_count(self.messages)
         self.session.meter = self.meter.summary(ctx_chars)
-        if output_path is not None:
-            candidate = Path(output_path)
-            if candidate.is_absolute():
-                resolved_cand = candidate.resolve()
-                try:
-                    rel_str = resolved_cand.relative_to(self.policy.workspace_root).as_posix()
-                except ValueError as exc:
-                    raise PolicyViolationError(
-                        f"Export path escapes workspace root: {output_path}",
-                        vector="absolute_path_escape",
-                    ) from exc
-                resolved_target = self.policy.validate_path(rel_str, must_exist=False)
-            else:
-                resolved_target = self.policy.validate_path(str(candidate), must_exist=False)
-        else:
-            resolved_target = None
-        return export_session_html(self.session, output_path=resolved_target, title=title)
+        return export_session_html(
+            self.session,
+            output_path=output_path,
+            title=title,
+            workspace_root=self.policy.workspace_root,
+        )
 
     def _compact_and_reconcile(self, keep_recent: int = 6) -> int:
         compacted, split_idx = self.memory.compact_messages_with_offset(
@@ -220,19 +209,9 @@ class MonoShellHarness:
             return f"ExecutionError: {exc}"
 
     def _strip_incomplete_tool_turn(self, start_msg_count: int) -> None:
-        """Remove trailing incomplete assistant(tool_calls)/tool messages after an interruption."""
+        """Remove trailing incomplete assistant(tool_calls)/tool or unanswered user messages."""
         floor = 0 if start_msg_count > len(self.messages) else start_msg_count
-        while len(self.messages) > floor:
-            last = self.messages[-1]
-            if last.role == "tool":
-                # Check if the preceding assistant message has matching tool responses.
-                break
-            if last.role == "assistant" and last.tool_calls:
-                self.messages.pop()
-                continue
-            break
-
-        # Also if we interrupted mid-tool-loop (some tool responses appended, not all),
+        # If interrupted mid-tool-loop (some tool responses appended, not all),
         # trim back to the last assistant message with tool_calls.
         for idx in range(len(self.messages) - 1, floor - 1, -1):
             msg = self.messages[idx]
@@ -246,6 +225,18 @@ class MonoShellHarness:
                 if not expected_ids.issubset(got_ids):
                     del self.messages[idx:]
                 break
+
+        while len(self.messages) > floor:
+            last = self.messages[-1]
+            if last.role == "tool":
+                break
+            if last.role == "assistant" and last.tool_calls:
+                self.messages.pop()
+                continue
+            if last.role == "user":
+                self.messages.pop()
+                continue
+            break
 
     def _record_turn_snapshot(
         self,
@@ -335,9 +326,14 @@ class MonoShellHarness:
                     f"Reached max_turns ({self.config.max_turns}) without a final non-tool response. "
                     f"Last output: {json.dumps(self.messages[-1].content)}"
                 )
+                self.messages.append(Message(role="assistant", content=final_reply))
         except (KeyboardInterrupt, ProviderError):
             self._strip_incomplete_tool_turn(start_msg_count)
-            self._record_turn_snapshot(user_turn_index, start_msg_count, user_prompt, pre_turn_files)
+            if len(self.messages) > start_msg_count or pre_turn_files:
+                self._record_turn_snapshot(user_turn_index, start_msg_count, user_prompt, pre_turn_files)
+            else:
+                self.memory.save(self.messages)
+                self._sync_and_save_session()
             raise
 
         self._record_turn_snapshot(user_turn_index, start_msg_count, user_prompt, pre_turn_files)

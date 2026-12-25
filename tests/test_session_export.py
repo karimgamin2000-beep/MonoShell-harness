@@ -297,4 +297,51 @@ def test_forbidden_path_not_snapshotted_so_rewind_survives(tmp_path: Path) -> No
     assert (tmp_path / ".env").read_text(encoding="utf-8") == "SECRET=1"
 
 
+def test_export_html_default_path_confined_and_cli_blocks_escape(tmp_path: Path, monkeypatch) -> None:
+    from monoshell_harness.cli import main
+    from monoshell_harness.harness import HarnessConfig, MonoShellHarness
+    from monoshell_harness.providers.base import LLMProvider, ProviderResponse
+    from monoshell_harness.security.models import PolicyViolationError
+
+    class DummyProvider(LLMProvider):
+        name = "dummy"
+        model = "dummy-1"
+
+        def complete(self, system_prompt: str, messages: list[Message]) -> ProviderResponse:
+            return ProviderResponse(content="ok", tool_calls=[])
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    other_cwd = tmp_path / "other_cwd"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+
+    harness = MonoShellHarness(provider=DummyProvider(), config=HarnessConfig(workspace_root=ws, session_id="def-exp"))
+    harness.run_task("hello")
+
+    # Default output_path=None must write inside workspace_root, not current working directory
+    exported = harness.export_html()
+    assert exported.parent == ws.resolve()
+    assert not list(other_cwd.iterdir())
+
+    # Symlinked export dir inside workspace must be blocked
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "out.html"
+    victim.write_text("KEEP", encoding="utf-8")
+    _symlink_or_skip(ws / "linkdir", outside, is_dir=True)
+
+    with pytest.raises(PolicyViolationError):
+        harness.export_html(output_path=Path("linkdir/out.html"))
+    assert victim.read_text(encoding="utf-8") == "KEEP"
+
+    # Standalone CLI --export-html must reject workspace escapes and symlinked dir
+    for bad in ("../escape.html", str(tmp_path / "abs.html"), "linkdir/out.html"):
+        code = main(["--workspace", str(ws), "--session", "def-exp", "--export-html", bad])
+        assert code == 2
+    assert not (tmp_path / "escape.html").exists()
+    assert not (tmp_path / "abs.html").exists()
+    assert victim.read_text(encoding="utf-8") == "KEEP"
+
+
 

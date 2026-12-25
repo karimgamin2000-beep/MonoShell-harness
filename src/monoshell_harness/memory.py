@@ -86,5 +86,11 @@ class TranscriptMemory:
         if last_assistant:
             summary_lines.append(f"Last assistant note: {last_assistant[:240]}")
 
-        compacted_msg = Message(role="user", content="\n".join(summary_lines))
+        summary_text = "\n".join(summary_lines)
+        if recent and recent[0].role == "user" and any(m.role == "assistant" for m in older):
+            merged_content = f"{summary_text}\n\n{recent[0].content}"
+            compacted_msg = Message(role="user", content=merged_content)
+            return [compacted_msg, *recent[1:]], split_idx + 1
+
+        compacted_msg = Message(role="user", content=summary_text)
         return [compacted_msg, *recent], split_idx

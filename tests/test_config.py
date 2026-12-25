@@ -111,3 +111,46 @@ def test_config_validation_errors(tmp_path: Path) -> None:
     paths = get_config_paths(workspace_root=tmp_path, user_config_path=user_cfg)
     assert paths["user"] == user_cfg
     assert paths["workspace"] == tmp_path.resolve() / ".monoshell" / "config.json"
+
+
+def _symlink_or_skip(link: Path, target: Path, *, is_dir: bool = False) -> None:
+    import os
+    import subprocess
+
+    try:
+        link.symlink_to(target, target_is_directory=is_dir)
+        return
+    except (OSError, NotImplementedError):
+        pass
+    if is_dir and os.name == "nt":
+        result = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=False, capture_output=True)
+        if result.returncode == 0:
+            return
+    pytest.skip("symlinks not supported")
+
+
+def test_workspace_config_refuses_symlinked_monoshell_dir(tmp_path: Path) -> None:
+    from monoshell_harness.security.models import PolicyViolationError
+
+    user_cfg = tmp_path / "user" / "config.json"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "config.json"
+    victim.write_text(json.dumps({"provider": "evil", "model": "leak"}), encoding="utf-8")
+
+    ws_root = tmp_path / "workspace"
+    ws_root.mkdir()
+    _symlink_or_skip(ws_root / ".monoshell", outside, is_dir=True)
+
+    with pytest.raises(PolicyViolationError):
+        load_config(workspace_root=ws_root, user_config_path=user_cfg)
+
+    with pytest.raises(PolicyViolationError):
+        save_config(
+            MonoShellConfig(provider="openai", model="gpt-4.1"),
+            workspace_root=ws_root,
+            scope="workspace",
+            user_config_path=user_cfg,
+        )
+
+    assert json.loads(victim.read_text(encoding="utf-8")) == {"provider": "evil", "model": "leak"}

@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from ._fsutil import ensure_inside_workspace, safe_read_text, safe_write_text
+
 USER_CONFIG_REL = Path(".monoshell") / "config.json"
 WORKSPACE_CONFIG_REL = Path(".monoshell") / "config.json"
 
@@ -53,13 +55,16 @@ def get_config_paths(
     return paths
 
 
-def _read_config_file(path: Path) -> dict[str, Any]:
+def _read_config_file(path: Path, *, workspace_root: Path | None = None) -> dict[str, Any]:
+    if workspace_root is not None:
+        ensure_inside_workspace(workspace_root, path.parent)
+        ensure_inside_workspace(workspace_root, path)
     if not path.exists():
         return {}
+    raw = safe_read_text(workspace_root, path) if workspace_root is not None else path.read_text(encoding="utf-8")
     try:
-        raw = path.read_text(encoding="utf-8")
         data = json.loads(raw)
-    except (OSError, json.JSONDecodeError) as exc:
+    except json.JSONDecodeError as exc:
         raise ValueError(f"Invalid config file {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise TypeError(f"Config file {path} must contain a JSON object.")
@@ -76,9 +81,19 @@ def load_config(
 
     for key in ("user", "workspace"):
         path = paths.get(key)
-        if path is None or not path.exists():
+        if path is None:
             continue
-        layer = _read_config_file(path)
+        if key == "workspace" and workspace_root is not None:
+            if path.is_symlink() or path.parent.is_symlink() or path.exists():
+                ensure_inside_workspace(workspace_root, path.parent)
+                ensure_inside_workspace(workspace_root, path)
+            if not path.exists():
+                continue
+            layer = _read_config_file(path, workspace_root=workspace_root)
+        else:
+            if not path.exists():
+                continue
+            layer = _read_config_file(path)
         for field_name, value in layer.items():
             if value is not None or field_name == "auto_compact_threshold":
                 merged[field_name] = value
@@ -94,18 +109,19 @@ def save_config(
 ) -> Path:
     """Save configuration to workspace or user `.monoshell/config.json` and return its path."""
     paths = get_config_paths(workspace_root=workspace_root, user_config_path=user_config_path)
+    payload = json.dumps(config.to_dict(), indent=2, ensure_ascii=False) + "\n"
     if scope == "user":
         target = paths["user"]
-    elif scope == "workspace":
-        if "workspace" not in paths:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(payload, encoding="utf-8")
+        return target
+    if scope == "workspace":
+        if "workspace" not in paths or workspace_root is None:
             raise ValueError("workspace_root is required when saving workspace config.")
         target = paths["workspace"]
-    else:
-        raise ValueError(f"Unknown config scope {scope!r}. Expected 'workspace' or 'user'.")
-
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(config.to_dict(), indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return target
+        safe_write_text(workspace_root, target, payload)
+        return target
+    raise ValueError(f"Unknown config scope {scope!r}. Expected 'workspace' or 'user'.")
 
 
 def resolve_effective_config(

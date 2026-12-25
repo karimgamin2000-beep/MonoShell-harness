@@ -391,3 +391,76 @@ def test_manual_and_auto_compaction_preserve_rewind_and_no_orphan_tool_calls(tmp
             got = {m.tool_call_id for m in harness3.messages[idx + 1 :] if m.role == "tool"}
             assert expected.issubset(got)
 
+
+def test_turn1_interrupt_drops_unanswered_user_message_and_max_turns_closes_turn(tmp_path) -> None:
+    import pytest
+
+    from monoshell_harness.memory import TranscriptMemory
+    from monoshell_harness.providers.base import ProviderError
+
+    class FailOnceProvider(LLMProvider):
+        name = "fake"
+        model = "fake-1"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def complete(self, system_prompt: str, messages: list[Message]) -> ProviderResponse:
+            self.calls += 1
+            if self.calls == 1:
+                raise ProviderError("temporary outage")
+            return ProviderResponse(content="recovered", tool_calls=[])
+
+    harness = MonoShellHarness(
+        provider=FailOnceProvider(),
+        config=HarnessConfig(workspace_root=tmp_path, session_id="turn1-fail"),
+    )
+    with pytest.raises(ProviderError):
+        harness.run_task("first prompt")
+
+    assert harness.messages == []
+    assert harness.session.turns == []
+
+    reply = harness.run_task("second prompt")
+    assert reply == "recovered"
+    assert [m.role for m in harness.messages] == ["user", "assistant"]
+
+    # max_turns reached must append an assistant message closing the turn
+    always_tool = FakeProvider(
+        [
+            ProviderResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="loop_1",
+                        name="monoshell",
+                        arguments={"actions": [{"type": "list_dir", "path": "."}]},
+                    )
+                ],
+            )
+        ]
+    )
+    harness_max = MonoShellHarness(
+        provider=always_tool,
+        config=HarnessConfig(workspace_root=tmp_path, session_id="max-turns-close", max_turns=1),
+    )
+    max_reply = harness_max.run_task("loop forever")
+    assert "Reached max_turns (1)" in max_reply
+    assert harness_max.messages[-1].role == "assistant"
+    assert harness_max.messages[-1].content == max_reply
+
+    # Compaction must not leave consecutive user messages when split lands on a user message
+    history = [
+        Message(role="user", content="u1"),
+        Message(role="assistant", content="a1"),
+        Message(role="user", content="u2"),
+        Message(role="assistant", content="a2"),
+        Message(role="user", content="u3"),
+        Message(role="assistant", content="a3"),
+    ]
+    compacted, split_idx = TranscriptMemory.compact_messages_with_offset(history, keep_recent=4)
+    assert split_idx == 3
+    assert compacted[0].role == "user"
+    assert "u2" in compacted[0].content
+    assert [m.role for m in compacted] == ["user", "assistant", "user", "assistant"]
+

@@ -7,6 +7,9 @@ import json
 from pathlib import Path
 from typing import Any
 
+from ._fsutil import ensure_inside_workspace, safe_write_text
+from .security.models import PolicyViolationError
+from .security.policy import CapabilityPolicy
 from .session import SessionData, sanitize_session_id
 
 _HTML_TEMPLATE = """<!DOCTYPE html>
@@ -214,19 +217,64 @@ def render_session_html(session: SessionData, *, title: str | None = None) -> st
     )
 
 
+def _resolve_confined_export_path(
+    workspace_root: Path,
+    output_path: Path | None,
+    session_id: str,
+) -> Path:
+    """Resolve an export path strictly inside `workspace_root`, rejecting symlinks and denied paths."""
+    root = workspace_root.resolve()
+    policy = CapabilityPolicy(root)
+    if output_path is None:
+        safe_id = sanitize_session_id(session_id)
+        candidate = Path(f"monoshell-{safe_id}.html")
+    else:
+        candidate = Path(output_path)
+
+    if candidate.is_absolute():
+        ensure_inside_workspace(root, candidate.parent)
+        ensure_inside_workspace(root, candidate)
+        resolved = candidate.resolve()
+        try:
+            rel_str = resolved.relative_to(root).as_posix()
+        except ValueError as exc:
+            raise PolicyViolationError(
+                f"Export path escapes workspace root: {output_path}",
+                vector="absolute_path_escape",
+            ) from exc
+        return policy.validate_path(rel_str, must_exist=False)
+
+    raw_target = root / candidate
+    if raw_target.is_symlink() or raw_target.parent.is_symlink():
+        raise PolicyViolationError(
+            f"Refusing to export through symlink: {raw_target}",
+            vector="symlink_escape",
+        )
+    return policy.validate_path(str(candidate), must_exist=False)
+
+
 def export_session_html(
     session: SessionData,
     output_path: Path | None = None,
     *,
     title: str | None = None,
+    workspace_root: Path | None = None,
 ) -> Path:
     """Write a self-contained HTML export of `session` to `output_path` and return its Path."""
+    rendered = render_session_html(session, title=title)
+    if workspace_root is not None:
+        target = _resolve_confined_export_path(workspace_root, output_path, session.session_id)
+        safe_write_text(workspace_root, target, rendered)
+        return target.resolve()
+
     if output_path is None:
         safe_id = sanitize_session_id(session.session_id)
         target = Path(f"monoshell-{safe_id}.html")
     else:
-        target = output_path
+        target = Path(output_path)
+    if target.is_symlink():
+        raise PolicyViolationError(f"Refusing to export through symlink: {target}", vector="symlink_escape")
     target = target.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render_session_html(session, title=title), encoding="utf-8")
+    target.write_text(rendered, encoding="utf-8")
     return target

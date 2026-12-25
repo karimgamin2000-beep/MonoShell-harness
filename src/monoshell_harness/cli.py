@@ -23,6 +23,7 @@ from .export import export_session_html
 from .harness import HarnessConfig, MonoShellHarness
 from .providers.base import ProviderError, ToolCall
 from .providers.factory import DEFAULT_MODELS, create_provider, list_supported_providers
+from .security.models import PolicyViolationError
 from .session import SessionManager
 from .tui import DARK_THEME, THEMES, TuiTheme, render_welcome_screen
 
@@ -407,7 +408,15 @@ def main(argv: list[str] | None = None) -> int:
         except (FileNotFoundError, ValueError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
-        exported = export_session_html(session_data, output_path=Path(args.export_html))
+        try:
+            exported = export_session_html(
+                session_data,
+                output_path=Path(args.export_html),
+                workspace_root=workspace,
+            )
+        except (PolicyViolationError, OSError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
         console.print(f"Exported session '{session_data.session_id}' to {exported}")
         return 0
 
