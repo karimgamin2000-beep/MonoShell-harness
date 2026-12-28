@@ -95,13 +95,20 @@ uv run monoshell
 uv run monoshell -p "Ajoute des tests unitaires et lance pytest"
 
 # Reprendre la dernière session ou exporter en HTML
-uv run monoshell --session latest
-uv run monoshell --export-html rapport.html
+uv run monoshell -c
+uv run monoshell --session auth-refactor --export-html rapport.html
 ```
 
 Commandes interactives : `/help`, `/new`, `/theme`, `/sessions`, `/rewind <tour>`, `/export [chemin]`, `/cost`, `/model <nom>`, `/provider <nom>`, `/config`, `/exit`.
 
 Consultez [docs/usage.md](docs/usage.md), [docs/security.md](docs/security.md), [docs/config.md](docs/config.md) et [docs/architecture.md](docs/architecture.md) pour la documentation complète.
+
+## Développement & Tests
+
+```bash
+uv run pytest -v
+uv run ruff check src tests
+```
 
 ## Licence
 
