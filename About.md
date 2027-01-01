@@ -1,6 +1,6 @@
 ---
 status: active
-updated: 2026-12-16
+updated: 2026-12-28
 ---
 
 # MonoShell-harness
@@ -16,6 +16,7 @@ Minimalist, autonomous, single-tool coding agent harness built in Python, native
 - **Strategic role**: Personal fallback/backup agent harness in case main coding-agent providers or keys get cut off — minimalist rules + multi-provider fallback (including local Ollama) + future integration with an optimized Second Brain (BrainIA).
 - **Scope v1**: Complete CLI core (agent loop, OpenCode-style TUI `MONOSHELL`, single typed `monoshell` tool, self-editable transcript memory, persistent sessions & `/rewind`, HTML export, turn meter, interactive & headless `-p` modes)
 - **Scope v2 (planned)**: Local Web UI (`monoshell web`) and Desktop app
+- **Hygiene & doc sync (`2026-12-28`)**: PR #2 merged (`a473279`, CI `test-and-docs` green) syncing `README.fr.md` with `README.md` (`-c` resume flag + `Développement & Tests` section; `ruff` clean, `52 passed`). Included in the weekly Antigravity automation `Weekly Hygiene — 3 Repos` (`weekly-repos-hygiene`, Mondays 9:00 AM `Africa/Abidjan`, created disabled).
 
 ## Decisions
 
